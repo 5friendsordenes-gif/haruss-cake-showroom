@@ -1,554 +1,1078 @@
 import { supabase } from './config/supabaseClient.js';
 import { initInactivityTimeout, logout } from './modules/auth.js';
 import { exportToExcel } from './modules/exports.js';
-import { notificarCorte, notificarMovimientoInventario } from './config/emailjsConfig.js';
 
 const app = document.getElementById('app');
 
-const applyTheme = (primary, secondary) => {
-  const root = document.documentElement;
-  root.style.setProperty('--theme-primary', primary || '#ffdce5');
-  root.style.setProperty('--theme-secondary', secondary || '#cde5ff');
+let state = {
+  user: null,
+  role: null, // 'duena' | 'admin' | 'empleado' | 'emprendedor'
+  profile: null,
+  activeTab: 'muro',
+  notifCount: 0,
+  unreadMsgs: 0,
+  pendingApps: 0,
+  pendingMoves: 0,
+  pendingCortes: 0,
+  selectedChatUser: null
 };
 
-const renderLogin = () => {
-  applyTheme('#ffdce5', '#cde5ff');
+const isStaff = () => ['duena', 'admin', 'empleado'].includes(state.role);
+const isAdmin = () => ['duena', 'admin'].includes(state.role);
 
+// Convertir teléfono (10 dígitos) o correo institucional a email interno de Supabase Auth
+const toAuthEmail = (input) => {
+  const clean = input.trim().toLowerCase();
+  if (clean.includes('@')) return clean;
+  const digits = clean.replace(/\D/g, '');
+  return `${digits}@haruss.local`;
+};
+
+const fmtMoney = (n) => `$${Number(n || 0).toFixed(2)}`;
+const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '-';
+
+// ==========================================
+// 1. PANTALLA DE ACCESO Y REGISTRO
+// ==========================================
+const renderLogin = () => {
   app.innerHTML = `
-    <div class="auth-card">
-      <h2 style="text-align:center; margin-bottom: 24px;">Haruss Cake</h2>
+    <div class="auth-card" style="max-width: 420px; margin: 40px auto;">
+      <h2 style="text-align:center; margin-bottom: 6px;">Haruss Cake</h2>
+      <p style="text-align:center; font-size:13px; color:#718096; margin-top:0;">Showroom & Cafetería</p>
+
       <form id="loginForm" autocomplete="off">
         <div class="form-group">
-          <input type="email" id="email" class="form-input" placeholder="Usuario" autocomplete="off" required />
+          <label style="font-size:12px; font-weight:600;">Teléfono (10 dígitos) o Usuario</label>
+          <input type="text" id="loginUser" class="form-input" placeholder="Usuario" autocomplete="off" required />
         </div>
         <div class="form-group">
-          <input type="password" id="password" class="form-input" placeholder="Contraseña" autocomplete="off" required />
+          <label style="font-size:12px; font-weight:600;">Contraseña</label>
+          <input type="password" id="loginPass" class="form-input" placeholder="Contraseña" autocomplete="off" required />
         </div>
         <button type="submit" class="btn" style="width:100%;">Iniciar Sesión</button>
       </form>
+
+      <div style="text-align:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
+        <p style="font-size:12px; color:#4a5568; margin-bottom:8px;">¿Eres nuevo emprendedor en el showroom?</p>
+        <button id="openRegisterBtn" class="btn btn-secondary" style="width:100%;">Registrar Emprendimiento</button>
+      </div>
     </div>
   `;
 
   document.getElementById('loginForm').addEventListener('submit', async (e) => {
     e.preventDefault();
-    const email = document.getElementById('email').value.trim();
-    const password = document.getElementById('password').value;
+    const userInput = document.getElementById('loginUser').value.trim();
+    const password = document.getElementById('loginPass').value;
+    const email = toAuthEmail(userInput);
 
-    const { data, error } = await supabase.auth.signInWithPassword({ email, password });
-    if (error) {
-      alert("Error: " + error.message);
-    } else {
-      initApp();
-    }
+    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    if (error) alert('Credenciales inválidas: ' + error.message);
+    else initApp();
   });
+
+  document.getElementById('openRegisterBtn').addEventListener('click', renderRegisterModal);
 };
 
-// Cargar muro comunitario
-const loadCommunityFeed = async () => {
-  const feedContainer = document.getElementById('communityFeed');
-  if (!feedContainer) return;
+const renderRegisterModal = () => {
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
+  modal.innerHTML = `
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:12px;">
+        <h3 style="margin:0;">Registro de Emprendimiento</h3>
+        <button id="closeReg" class="btn btn-secondary" style="padding:4px 10px;">X</button>
+      </div>
+      <form id="registerForm" autocomplete="off">
+        <div class="form-group">
+          <label>Nombre del Emprendimiento *</label>
+          <input type="text" id="regMarca" class="form-input" required />
+        </div>
+        <div class="form-group">
+          <label>Logotipo (Imagen)</label>
+          <input type="file" id="regLogo" class="form-input" accept="image/*" />
+        </div>
+        <div class="form-group">
+          <label>Encargados (máximo 4) *</label>
+          <div id="encargadosContainer">
+            <input type="text" class="form-input enc-input" placeholder="Encargado 1 (Principal)" required style="margin-bottom:6px;" />
+          </div>
+          <button type="button" id="addEncBtn" class="btn btn-secondary" style="font-size:12px; padding:4px 10px;">+ Agregar encargado</button>
+        </div>
+        <div class="form-group">
+          <label>Teléfono a 10 dígitos (solo para iniciar sesión) *</label>
+          <input type="tel" id="regTel" class="form-input" pattern="[0-9]{10}" maxlength="10" placeholder="Ej. 5512345678" required />
+        </div>
+        <div class="form-group">
+          <label>Crea tu contraseña *</label>
+          <input type="password" id="regPass" class="form-input" minlength="6" placeholder="Mínimo 6 caracteres" required />
+        </div>
+        <div class="form-group">
+          <label>Giro *</label>
+          <input type="text" id="regGiro" class="form-input" placeholder="Ej. Repostería, Moda, Coleccionables..." required />
+        </div>
+        <div class="form-group">
+          <label>Tipo de productos *</label>
+          <select id="regTipo" class="form-input" required>
+            <option value="alimento">Alimento</option>
+            <option value="prenda">Prenda</option>
+            <option value="coleccionable">Coleccionable</option>
+            <option value="consumibles">Consumibles</option>
+            <option value="llaveros">Llaveros</option>
+            <option value="otro">Otro</option>
+          </select>
+        </div>
+        <div class="form-group" id="otroWrap" style="display:none;">
+          <label>Especifica el tipo de producto *</label>
+          <input type="text" id="regTipoOtro" class="form-input" placeholder="¿Qué productos vendes?" />
+        </div>
+        <button type="submit" class="btn" style="width:100%;">Enviar Solicitud de Registro</button>
+      </form>
+    </div>
+  `;
+  document.body.appendChild(modal);
 
-  const { data: posts, error } = await supabase
-    .from('avisos_comunidad')
-    .select(`
-      id, titulo, mensaje, creado_el,
-      emprendedores ( nombre_marca, facebook_url, instagram_url, whatsapp_num, pagina_web )
-    `)
-    .order('creado_el', { ascending: false });
+  document.getElementById('closeReg').onclick = () => modal.remove();
 
-  if (error || !posts || posts.length === 0) {
-    feedContainer.innerHTML = `<p style="color:#718096; font-size:13px;">No hay avisos recientes en el showroom.</p>`;
+  let encCount = 1;
+  document.getElementById('addEncBtn').onclick = () => {
+    if (encCount >= 4) return alert('Solo se permiten hasta 4 encargados por marca.');
+    encCount++;
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.className = 'form-input enc-input';
+    input.placeholder = `Encargado ${encCount}`;
+    input.style.marginBottom = '6px';
+    document.getElementById('encargadosContainer').appendChild(input);
+  };
+
+  document.getElementById('regTipo').onchange = (e) => {
+    document.getElementById('otroWrap').style.display = e.target.value === 'otro' ? 'block' : 'none';
+  };
+
+  document.getElementById('registerForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const marca = document.getElementById('regMarca').value.trim();
+    const tel = document.getElementById('regTel').value.replace(/\D/g, '');
+    const pass = document.getElementById('regPass').value;
+    const giro = document.getElementById('regGiro').value.trim();
+    const tipo = document.getElementById('regTipo').value;
+    const tipoOtro = document.getElementById('regTipoOtro').value.trim();
+    const encargados = Array.from(document.querySelectorAll('.enc-input')).map(i => i.value.trim()).filter(Boolean);
+    const logoFile = document.getElementById('regLogo').files[0];
+
+    if (tel.length !== 10) return alert('El teléfono debe tener exactamente 10 dígitos.');
+    if (tipo === 'otro' && !tipoOtro) return alert('Por favor especifica qué tipo de producto vendes.');
+
+    const authEmail = `${tel}@haruss.local`;
+    const { data: authData, error: authErr } = await supabase.auth.signUp({
+      email: authEmail,
+      password: pass,
+      options: { data: { nombre: marca } }
+    });
+
+    if (authErr) return alert('Error al crear cuenta: ' + authErr.message);
+
+    let logoUrl = null;
+    if (logoFile) {
+      const path = `${authData.user.id}/${Date.now()}_${logoFile.name}`;
+      const { error: upErr } = await supabase.storage.from('logos').upload(path, logoFile);
+      if (!upErr) {
+        const { data: urlData } = supabase.storage.from('logos').getPublicUrl(path);
+        logoUrl = urlData.publicUrl;
+      }
+    }
+
+    const { error: dbErr } = await supabase.from('emprendedores').insert({
+      id: authData.user.id,
+      nombre_marca: marca,
+      logo_url: logoUrl,
+      encargados,
+      telefono_login: tel,
+      giro,
+      tipo_producto: tipo,
+      tipo_producto_otro: tipo === 'otro' ? tipoOtro : null,
+      estado: 'pendiente'
+    });
+
+    if (dbErr) return alert('Error al guardar perfil: ' + dbErr.message);
+
+    alert('Registro enviado. Betty revisará y aprobará tu cuenta pronto.');
+    modal.remove();
+    await supabase.auth.signOut();
+  };
+};
+
+// ==========================================
+// 2. CONTADORES DE NOTIFICACIONES
+// ==========================================
+const refreshNotifications = async () => {
+  const uid = state.user.id;
+  const { count: unread } = await supabase
+    .from('mensajes_internos')
+    .select('*', { count: 'exact', head: true })
+    .eq('destinatario_id', uid)
+    .eq('leido', false);
+  state.unreadMsgs = unread || 0;
+
+  if (isAdmin()) {
+    const { count: pApps } = await supabase
+      .from('emprendedores')
+      .select('*', { count: 'exact', head: true })
+      .eq('estado', 'pendiente');
+    const { count: pMoves } = await supabase
+      .from('movimientos_stock')
+      .select('*', { count: 'exact', head: true })
+      .eq('estado', 'pendiente');
+    state.pendingApps = pApps || 0;
+    state.pendingMoves = pMoves || 0;
+    state.pendingCortes = 0;
+  } else if (state.role === 'emprendedor') {
+    const { count: pCortes } = await supabase
+      .from('cortes_showroom')
+      .select('*', { count: 'exact', head: true })
+      .eq('emprendedor_id', uid)
+      .eq('estado', 'pendiente_emprendedor');
+    state.pendingCortes = pCortes || 0;
+    state.pendingApps = 0;
+    state.pendingMoves = 0;
+  }
+
+  state.notifCount = state.unreadMsgs + state.pendingApps + state.pendingMoves + state.pendingCortes;
+};
+
+// ==========================================
+// 3. SHELL PRINCIPAL CON MENÚ DESPLEGABLE
+// ==========================================
+const renderShell = async () => {
+  await refreshNotifications();
+
+  const nombreMostrar = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
+  const isPendiente = state.role === 'emprendedor' && state.profile.estado !== 'activo';
+
+  if (isPendiente) {
+    app.innerHTML = `
+      <div class="auth-card" style="max-width:460px; margin:50px auto; text-align:center;">
+        <h2>Cuenta en revisión</h2>
+        <p>${state.profile.estado === 'rechazado'
+          ? `Tu solicitud fue rechazada. Motivo: <strong>${state.profile.motivo_rechazo || 'Sin especificar'}</strong>`
+          : 'Tu registro de <strong>' + state.profile.nombre_marca + '</strong> está pendiente de aprobación por Betty.'}</p>
+        <button id="logoutBtn" class="btn btn-secondary">Cerrar Sesión</button>
+      </div>
+    `;
+    document.getElementById('logoutBtn').onclick = logout;
     return;
   }
 
-  feedContainer.innerHTML = posts.map(post => {
-    const emp = post.emprendedores || {};
-    const redes = [];
-    if (emp.facebook_url) redes.push(`<a href="${emp.facebook_url}" target="_blank" class="social-tag">FB</a>`);
-    if (emp.instagram_url) redes.push(`<a href="${emp.instagram_url}" target="_blank" class="social-tag">IG</a>`);
-    if (emp.whatsapp_num) redes.push(`<a href="https://wa.me/${emp.whatsapp_num}" target="_blank" class="social-tag">WHA</a>`);
-    if (emp.pagina_web) redes.push(`<a href="${emp.pagina_web}" target="_blank" class="social-tag">Web</a>`);
+  const menuItems = [
+    { id: 'muro', label: 'Muro Comunitario', badge: 0 },
+    { id: 'mensajes', label: 'Mensajes', badge: state.unreadMsgs },
+    { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
+    { id: 'stock', label: 'Stock e Inventario', badge: isAdmin() ? state.pendingMoves : 0 },
+    { id: 'ventas', label: 'Ventas y Cortes', badge: state.role === 'emprendedor' ? state.pendingCortes : 0 }
+  ];
 
-    return `
-      <div class="post-card">
-        <div class="brand-badge">${emp.nombre_marca || 'Comunidad Haruss'}</div>
-        <h4 style="margin: 4px 0 8px 0;">${post.titulo}</h4>
-        <p style="font-size: 13px; line-height: 1.4; margin: 0;">${post.mensaje}</p>
-        ${redes.length > 0 ? `<div class="social-links">${redes.join('')}</div>` : ''}
-      </div>
-    `;
-  }).join('');
-};
-
-// Renderizar Mapa de Anaqueles y asignación
-const loadShelvesMap = async () => {
-  const container = document.getElementById('shelvesMapContainer');
-  if (!container) return;
-
-  const [{ data: slots }, { data: emps }] = await Promise.all([
-    supabase.from('anaqueles_slots').select('*').order('codigo_slot'),
-    supabase.from('emprendedores').select('id, nombre_marca')
-  ]);
-
-  const empMap = (emps || []).reduce((acc, curr) => ({ ...acc, [curr.id]: curr.nombre_marca }), {});
-  const leftSlots = (slots || []).filter(s => s.pared === 'izquierda');
-  const rightSlots = (slots || []).filter(s => s.pared === 'derecha');
-
-  const renderSlots = (items) => items.map(slot => `
-    <div class="slot-cell ${slot.emprendedor_id ? 'slot-occupied' : ''}" style="margin-bottom:8px;">
-      <strong>${slot.codigo_slot}</strong><br>
-      <small>${slot.emprendedor_id ? (empMap[slot.emprendedor_id] || 'Asignado') : 'Disponible'}</small><br>
-      <select onchange="window.assignSlot('${slot.id}', this.value)" style="font-size:10px; margin-top:4px;">
-        <option value="">-- Libre --</option>
-        ${(emps || []).map(e => `<option value="${e.id}" ${slot.emprendedor_id === e.id ? 'selected' : ''}>${e.nombre_marca}</option>`).join('')}
-      </select>
-    </div>
-  `).join('');
-
-  container.innerHTML = `
-    <div class="showroom-layout">
-      <div class="wall-column">
-        <h4>Pared Izquierda (${leftSlots.length} slots)</h4>
-        <div class="shelf-box">${renderSlots(leftSlots)}</div>
-      </div>
-      <div class="wall-column">
-        <h4>Pared Derecha (${rightSlots.length} slots)</h4>
-        <div class="shelf-box">${renderSlots(rightSlots)}</div>
-      </div>
-    </div>
-  `;
-};
-
-// Asignación global expuesta en window
-window.assignSlot = async (slotId, emprendedorId) => {
-  const { error } = await supabase.from('anaqueles_slots').update({
-    emprendedor_id: emprendedorId || null
-  }).eq('id', slotId);
-
-  if (error) alert("Error al asignar slot: " + error.message);
-  else loadShelvesMap();
-};
-
-const renderDashboard = async (profile, role) => {
-  initInactivityTimeout();
-
-  if (role === 'emprendedor') {
-    applyTheme(profile.color_primario, profile.color_secundario);
-  } else {
-    applyTheme('#ffdce5', '#cde5ff');
+  if (isAdmin()) {
+    menuItems.push({ id: 'registros', label: 'Emprendedores / Solicitudes', badge: state.pendingApps });
   }
 
   app.innerHTML = `
-    <header style="display:flex; justify-content:space-between; align-items:center; margin-bottom:24px; border-bottom: 2px solid var(--haruss-blue); padding-bottom: 12px;">
-      <div>
-        <h1 style="margin:0;">Haruss Cake</h1>
-        <small style="font-weight:600;">Panel: ${role === 'emprendedor' ? profile.nombre_marca : (profile.nombre + ' (' + role.toUpperCase() + ')')}</small>
+    <header class="top-bar">
+      <div style="display:flex; align-items:center; gap:12px;">
+        <button id="openDrawerBtn" class="menu-btn">
+          ☰ Menú ${state.notifCount > 0 ? `<span class="badge-notif">${state.notifCount}</span>` : ''}
+        </button>
+        <div>
+          <strong style="font-size:16px;">Haruss Cake</strong><br>
+          <small style="color:#4a5568;">${nombreMostrar} · ${state.role.toUpperCase()}</small>
+        </div>
       </div>
-      <button id="logoutBtn" class="btn btn-secondary">Cerrar Sesión</button>
+      <button id="logoutBtn" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;">Salir</button>
     </header>
 
-    <div class="main-layout">
-      <!-- Muro Comunitario -->
-      <section class="card-panel">
-        <div style="display: flex; justify-content: space-between; align-items: center;">
-          <h3 style="margin: 0;">Muro Comunitario del Showroom</h3>
-          <small style="color: #718096;">*Avisos y comunicados generales entre marcas</small>
-        </div>
+    <div id="drawerOverlay" class="drawer-overlay"></div>
+    <nav id="sideDrawer" class="drawer">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <strong>Navegación</strong>
+        <button id="closeDrawerBtn" class="btn btn-secondary" style="padding:2px 8px;">X</button>
+      </div>
+      ${menuItems.map(item => `
+        <button class="drawer-item ${state.activeTab === item.id ? 'active' : ''}" data-tab="${item.id}">
+          <span>${item.label}</span>
+          ${item.badge > 0 ? `<span class="badge-notif">${item.badge}</span>` : ''}
+        </button>
+      `).join('')}
+    </nav>
 
-        <form id="newPostForm" style="margin-top: 16px;" autocomplete="off">
-          <div class="form-group">
-            <input type="text" id="postTitle" class="form-input" placeholder="Título del aviso..." required />
-          </div>
-          <div class="form-group">
-            <textarea id="postContent" class="form-input" rows="2" placeholder="Mensaje para el showroom..." required></textarea>
-          </div>
-          <button type="submit" class="btn">Publicar Aviso</button>
-        </form>
-
-        <div id="communityFeed" class="feed-grid"></div>
-      </section>
-
-      <!-- SECCIONES EXCLUSIVAS HARUSS CAKE (Betty / Admin) -->
-      ${role === 'duena' || role === 'admin' ? `
-        <!-- Constructor y Mapa de Anaqueles -->
-        <section class="card-panel">
-          <h3>Constructor y Mapa de Anaqueles del Showroom</h3>
-          <form id="shelfBuilderForm" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap:12px; margin-bottom:16px;">
-            <select id="shelfWall" class="form-input">
-              <option value="izquierda">Pared Izquierda</option>
-              <option value="derecha">Pared Derecha</option>
-            </select>
-            <input type="number" id="shelfNum" class="form-input" placeholder="No. Anaquel" required min="1" />
-            <input type="number" id="shelfFloors" class="form-input" placeholder="Pisos/Slots" required min="1" />
-            <button type="submit" class="btn">Generar Slots</button>
-          </form>
-          <div id="shelvesMapContainer"></div>
-        </section>
-
-        <!-- Punto de Venta (POS) con autocompletado y descuente de stock -->
-        <section class="card-panel">
-          <h3>Punto de Venta (Caja Showroom)</h3>
-          <form id="posSaleForm" style="display:grid; grid-template-columns: 2fr 1fr 1fr auto; gap:12px;">
-            <input type="text" id="posSku" class="form-input" placeholder="Escanear o teclear SKU..." required />
-            <input type="number" id="posQty" class="form-input" placeholder="Cantidad" value="1" min="1" required />
-            <input type="number" step="0.01" id="posPrice" class="form-input" placeholder="Precio ($)" required />
-            <button type="submit" class="btn">Cobrar Venta</button>
-          </form>
-        </section>
-
-        <!-- Horarios y Bloqueos de Emergencia -->
-        <section class="card-panel">
-          <h3>Gestión de Horarios y Excepciones/Cierres</h3>
-          <form id="holidayForm" style="display:grid; grid-template-columns: 1fr 1fr 2fr auto; gap:12px; margin-bottom:16px;">
-            <input type="datetime-local" id="blockStart" class="form-input" required />
-            <input type="datetime-local" id="blockEnd" class="form-input" required />
-            <input type="text" id="blockReason" class="form-input" placeholder="Motivo (Vacaciones / Percance / Mantenimiento)" required />
-            <button type="submit" class="btn btn-secondary">Bloquear Fechas</button>
-          </form>
-        </section>
-
-        <!-- Registro de Cortes y Depósitos con EmailJS -->
-        <section class="card-panel">
-          <h3>Cortes de Caja y Depósitos a Emprendedores</h3>
-          <form id="corteForm" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:12px;">
-            <input type="text" id="corteEmpId" class="form-input" placeholder="ID del Emprendedor" required />
-            <input type="email" id="corteEmpEmail" class="form-input" placeholder="Correo del Emprendedor" required />
-            <input type="text" id="corteEmpMarca" class="form-input" placeholder="Nombre Marca" required />
-            <input type="number" step="0.01" id="corteMonto" class="form-input" placeholder="Monto ($)" required />
-            <input type="file" id="corteFile" class="form-input" accept="image/*,application/pdf" required />
-            <button type="submit" class="btn">Subir Comprobante y Notificar</button>
-          </form>
-        </section>
-
-        <!-- Aprobación de Reservas y Exportación -->
-        <section class="card-panel">
-          <div style="display:flex; justify-content:space-between; align-items:center;">
-            <h3>Auditoría y Reportes</h3>
-            <button id="btnExport" class="btn btn-secondary">Descargar Reporte en Excel</button>
-          </div>
-          <div id="reservasAdminView" style="margin-top:16px;"></div>
-        </section>
-      ` : ''}
-
-      <!-- PANEL EXCLUSIVO DEL EMPRENDEDOR -->
-      ${role === 'emprendedor' ? `
-        <!-- Catálogo de Productos y SKUs -->
-        <section class="card-panel">
-          <h3>Mi Catálogo de Productos y Variantes</h3>
-          <form id="addProductForm" style="display:grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap:12px; margin-bottom:16px;">
-            <input type="text" id="prodName" class="form-input" placeholder="Nombre Producto" required />
-            <input type="text" id="prodSku" class="form-input" placeholder="SKU / Código barras" required />
-            <input type="text" id="prodVariant" class="form-input" placeholder="Variante (ej. Rojo)" required />
-            <input type="number" id="prodStock" class="form-input" placeholder="Stock Inicial" min="0" required />
-            <input type="number" step="0.01" id="prodSalePrice" class="form-input" placeholder="Precio Venta ($)" required />
-            <input type="number" step="0.01" id="prodCost" class="form-input" placeholder="Costo Prod (Privado $)" required />
-            <button type="submit" class="btn">Registrar SKU</button>
-          </form>
-          <div id="catalogList"></div>
-        </section>
-
-        <!-- Solicitud de Reserva de Espacio con Aceptación Obligatoria -->
-        <section class="card-panel">
-          <h3>Solicitud de Préstamo de Cafetería para Cursos/Eventos</h3>
-          <form id="bookingForm">
-            <div class="form-group">
-              <label>Fecha y Hora del Evento:</label>
-              <input type="datetime-local" id="bookDate" class="form-input" required />
-            </div>
-            <div style="margin: 14px 0;">
-              <label style="font-size: 13px; line-height: 1.4;">
-                <input type="checkbox" id="policyAccept" required />
-                Acepto que el préstamo del espacio no tiene costo, pero todo el consumo de alimentos y bebidas durante el evento debe ser exclusivamente de la cafetería y de los emprendedores del showroom.
-              </label>
-            </div>
-            <button type="submit" class="btn">Enviar Solicitud a Haruss Cake</button>
-          </form>
-        </section>
-
-        <!-- Personalización Visual y Redes -->
-        <section class="card-panel">
-          <h3>Personalización de Marca y Redes Sociales</h3>
-          <form id="brandProfileForm" autocomplete="off">
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-              <div class="form-group">
-                <label>Color Primario de tu Marca:</label>
-                <input type="color" id="primaryColor" value="${profile.color_primario || '#ffdce5'}" style="width:100%; height:40px; border:none; cursor:pointer;" />
-              </div>
-              <div class="form-group">
-                <label>Color Secundario de tu Marca:</label>
-                <input type="color" id="secondaryColor" value="${profile.color_secundario || '#cde5ff'}" style="width:100%; height:40px; border:none; cursor:pointer;" />
-              </div>
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-              <div class="form-group">
-                <input type="url" id="fbUrl" class="form-input" placeholder="Enlace Facebook" value="${profile.facebook_url || ''}" />
-              </div>
-              <div class="form-group">
-                <input type="url" id="igUrl" class="form-input" placeholder="Enlace Instagram" value="${profile.instagram_url || ''}" />
-              </div>
-            </div>
-            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-              <div class="form-group">
-                <input type="text" id="whaNum" class="form-input" placeholder="WhatsApp (ej. 525512345678)" value="${profile.whatsapp_num || ''}" />
-              </div>
-              <div class="form-group">
-                <input type="url" id="webUrl" class="form-input" placeholder="Página Web oficial" value="${profile.pagina_web || ''}" />
-              </div>
-            </div>
-            <button type="submit" class="btn">Guardar Personalización</button>
-          </form>
-        </section>
-      ` : ''}
-    </div>
+    <main id="tabContent" style="padding:16px; max-width:960px; margin:0 auto;"></main>
   `;
 
-  document.getElementById('logoutBtn').addEventListener('click', logout);
-  loadCommunityFeed();
+  document.getElementById('logoutBtn').onclick = logout;
+  const drawer = document.getElementById('sideDrawer');
+  const overlay = document.getElementById('drawerOverlay');
+  const closeDrawer = () => { drawer.classList.remove('open'); overlay.classList.remove('open'); };
+  document.getElementById('openDrawerBtn').onclick = () => { drawer.classList.add('open'); overlay.classList.add('open'); };
+  document.getElementById('closeDrawerBtn').onclick = closeDrawer;
+  overlay.onclick = closeDrawer;
 
-  // Publicar aviso comunitario
-  document.getElementById('newPostForm').addEventListener('submit', async (e) => {
-    e.preventDefault();
-    const titulo = document.getElementById('postTitle').value;
-    const mensaje = document.getElementById('postContent').value;
-
-    const { error } = await supabase.from('avisos_comunidad').insert({
-      emprendedor_id: profile.id,
-      titulo,
-      mensaje
-    });
-
-    if (error) alert(error.message);
-    else {
-      document.getElementById('newPostForm').reset();
-      loadCommunityFeed();
-    }
+  document.querySelectorAll('.drawer-item').forEach(btn => {
+    btn.onclick = () => {
+      state.activeTab = btn.dataset.tab;
+      closeDrawer();
+      renderShell();
+    };
   });
 
-  // Eventos de Administrador (Betty)
-  if (role === 'duena' || role === 'admin') {
-    loadShelvesMap();
+  const container = document.getElementById('tabContent');
+  if (state.activeTab === 'muro') await renderMuro(container);
+  else if (state.activeTab === 'mensajes') await renderMensajes(container);
+  else if (state.activeTab === 'mapa') await renderMapa(container);
+  else if (state.activeTab === 'stock') await renderStock(container);
+  else if (state.activeTab === 'ventas') await renderVentas(container);
+  else if (state.activeTab === 'registros' && isAdmin()) await renderRegistros(container);
+};
 
-    // Constructor de anaqueles
-    document.getElementById('shelfBuilderForm').addEventListener('submit', async (e) => {
+// ==========================================
+// 4. MÓDULO: MURO COMUNITARIO
+// ==========================================
+const renderMuro = async (container) => {
+  const { data: anuncios } = await supabase.from('muro_anuncios').select('*').order('creado_el', { ascending: false });
+  const { data: reacciones } = await supabase.from('muro_reacciones').select('*');
+  const { data: comentarios } = await supabase.from('muro_comentarios').select('*').order('creado_el', { ascending: true });
+
+  const myName = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
+
+  container.innerHTML = `
+    ${state.role === 'emprendedor' ? `
+      <div class="card-panel" style="display:flex; flex-wrap:wrap; gap:12px; justify-content:space-between; align-items:center; background:#f8fafc;">
+        <div><strong>Próximo día de pago de renta:</strong> Día ${state.profile.dia_pago_renta || '-'} de cada mes</div>
+        <div><strong>Estado de renta:</strong> <span style="font-weight:700; color:${state.profile.renta_pagada_mes ? '#2f855a' : '#c53030'};">${state.profile.renta_pagada_mes ? 'PAGADA' : 'PENDIENTE'}</span></div>
+        <div><strong>Día de corte:</strong> Día ${state.profile.dia_corte || '-'}</div>
+        <div><strong>Visita (c/2 sem):</strong> ${state.profile.dia_visita || '-'}</div>
+      </div>
+    ` : ''}
+
+    ${isAdmin() ? `
+      <section class="card-panel">
+        <h3 style="margin-top:0;">Publicar Anuncio (Solo Betty / Admin)</h3>
+        <form id="muroForm">
+          <input type="text" id="muroTitulo" class="form-input" placeholder="Título del anuncio" required style="margin-bottom:8px;" />
+          <textarea id="muroMsg" class="form-input" rows="3" placeholder="Escribe el aviso para todos los emprendedores..." required style="margin-bottom:8px;"></textarea>
+          <button type="submit" class="btn">Publicar Anuncio</button>
+        </form>
+      </section>
+    ` : ''}
+
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Anuncios de Haruss Cake</h3>
+      ${(!anuncios || anuncios.length === 0) ? '<p style="color:#718096;">Aún no hay anuncios publicados.</p>' : anuncios.map(a => {
+        const reacts = (reacciones || []).filter(r => r.anuncio_id === a.id);
+        const myReact = reacts.find(r => r.usuario_id === state.user.id);
+        const coms = (comentarios || []).filter(c => c.anuncio_id === a.id);
+        return `
+          <div style="border:1px solid #e2e8f0; border-radius:10px; padding:14px; margin-bottom:14px; background:#fff;">
+            <div style="display:flex; justify-content:space-between;">
+              <strong>${a.titulo}</strong>
+              <small style="color:#718096;">${fmtDate(a.creado_el)}</small>
+            </div>
+            <p style="margin:8px 0; font-size:14px;">${a.mensaje}</p>
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+              <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="like" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'like' ? 'background:#cde5ff;' : ''}">👍 ${reacts.filter(r => r.tipo === 'like').length}</button>
+              <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="love" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'love' ? 'background:#ffdce5;' : ''}">❤️ ${reacts.filter(r => r.tipo === 'love').length}</button>
+              <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="enterado" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'enterado' ? 'background:#c6f6d5;' : ''}">✅ Enterado ${reacts.filter(r => r.tipo === 'enterado').length}</button>
+            </div>
+            <div style="background:#f8fafc; border-radius:8px; padding:8px;">
+              ${coms.map(c => `<div style="font-size:13px; margin-bottom:4px;"><strong>${c.nombre_mostrar}:</strong> ${c.comentario}</div>`).join('')}
+              <form class="com-form" data-id="${a.id}" style="display:flex; gap:6px; margin-top:6px;">
+                <input type="text" class="form-input com-input" placeholder="Comentar como ${myName}..." required />
+                <button type="submit" class="btn" style="padding:6px 12px;">Enviar</button>
+              </form>
+            </div>
+          </div>
+        `;
+      }).join('')}
+    </section>
+  `;
+
+  if (isAdmin()) {
+    document.getElementById('muroForm').onsubmit = async (e) => {
       e.preventDefault();
-      const wall = document.getElementById('shelfWall').value;
-      const num = parseInt(document.getElementById('shelfNum').value);
-      const floors = parseInt(document.getElementById('shelfFloors').value);
-
-      const slotsToInsert = [];
-      const prefix = wall === 'izquierda' ? 'IZQ' : 'DER';
-      for (let i = 1; i <= floors; i++) {
-        slotsToInsert.push({
-          pared: wall,
-          numero_anaquel: num,
-          numero_piso: i,
-          codigo_slot: `${prefix}-A${num}-P${i}`
-        });
-      }
-
-      const { error } = await supabase.from('anaqueles_slots').insert(slotsToInsert);
-      if (error) alert("Error al crear slots: " + error.message);
-      else {
-        alert(`${floors} slots generados.`);
-        loadShelvesMap();
-      }
-    });
-
-    // POS - Cobro de venta
-    document.getElementById('posSaleForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const sku = document.getElementById('posSku').value.trim();
-      const qty = parseInt(document.getElementById('posQty').value);
-      const price = parseFloat(document.getElementById('posPrice').value);
-
-      const { data: variante } = await supabase.from('variantes').select('id, stock').eq('sku', sku).single();
-      if (!variante) {
-        alert("SKU no encontrado en inventario.");
-        return;
-      }
-
-      const { error: saleErr } = await supabase.from('ventas').insert({
-        variante_id: variante.id,
-        cantidad: qty,
-        precio_unitario: price,
-        total: price * qty,
-        registrado_por: profile.id
+      await supabase.from('muro_anuncios').insert({
+        autor_id: state.user.id,
+        autor_nombre: myName,
+        titulo: document.getElementById('muroTitulo').value.trim(),
+        mensaje: document.getElementById('muroMsg').value.trim()
       });
-
-      if (saleErr) alert("Error en venta: " + saleErr.message);
-      else {
-        await supabase.from('variantes').update({ stock: Math.max(0, variante.stock - qty) }).eq('id', variante.id);
-        alert("Venta completada y stock descontado.");
-        document.getElementById('posSaleForm').reset();
-      }
-    });
-
-    // Bloqueo de fechas
-    document.getElementById('holidayForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const inicio = document.getElementById('blockStart').value;
-      const fin = document.getElementById('blockEnd').value;
-      const motivo = document.getElementById('blockReason').value;
-
-      const { error } = await supabase.from('excepciones_horarios').insert({
-        fecha_inicio: new Date(inicio).toISOString(),
-        fecha_fin: new Date(fin).toISOString(),
-        motivo,
-        registrado_por: profile.id
-      });
-
-      if (error) alert(error.message);
-      else {
-        alert("Fechas bloqueadas con éxito.");
-        document.getElementById('holidayForm').reset();
-      }
-    });
-
-    // Cortes y comprobantes
-    document.getElementById('corteForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const empId = document.getElementById('corteEmpId').value;
-      const empEmail = document.getElementById('corteEmpEmail').value;
-      const empMarca = document.getElementById('corteEmpMarca').value;
-      const monto = document.getElementById('corteMonto').value;
-      const file = document.getElementById('corteFile').files[0];
-
-      const filePath = `${empId}/${Date.now()}_${file.name}`;
-      await supabase.storage.from('comprobantes').upload(filePath, file);
-      const { data: { publicUrl } } = supabase.storage.from('comprobantes').getPublicUrl(filePath);
-
-      await supabase.from('cortes').insert({
-        emprendedor_id: empId,
-        monto: parseFloat(monto),
-        comprobante_url: publicUrl || filePath,
-        generado_por: profile.id
-      });
-
-      await notificarCorte({
-        to_email: empEmail,
-        nombre_marca: empMarca,
-        monto,
-        fecha: new Date().toLocaleDateString('es-MX'),
-        comprobante_url: publicUrl || filePath
-      });
-
-      alert("Corte registrado y correo enviado.");
-      document.getElementById('corteForm').reset();
-    });
-
-    // Exportación a Excel
-    document.getElementById('btnExport').addEventListener('click', async () => {
-      const { data: sales } = await supabase.from('ventas').select('*');
-      exportToExcel(sales || [], 'Auditoria_Ventas_Haruss_Cake.xlsx');
-    });
+      renderShell();
+    };
   }
 
-  // Eventos de Emprendedor (Five Friends)
-  if (role === 'emprendedor') {
-    // Registrar producto y variante
-    document.getElementById('addProductForm').addEventListener('submit', async (e) => {
+  container.querySelectorAll('.react-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const anuncio_id = btn.dataset.id;
+      const tipo = btn.dataset.tipo;
+      await supabase.from('muro_reacciones').upsert({ anuncio_id, usuario_id: state.user.id, tipo }, { onConflict: 'anuncio_id,usuario_id' });
+      renderMuro(container);
+    };
+  });
+
+  container.querySelectorAll('.com-form').forEach(form => {
+    form.onsubmit = async (e) => {
       e.preventDefault();
-      const name = document.getElementById('prodName').value;
-      const sku = document.getElementById('prodSku').value.trim();
-      const variant = document.getElementById('prodVariant').value;
-      const stock = parseInt(document.getElementById('prodStock').value);
-      const salePrice = parseFloat(document.getElementById('prodSalePrice').value);
-      const cost = parseFloat(document.getElementById('prodCost').value);
-
-      const { data: prod, error: pErr } = await supabase.from('productos').insert({
-        emprendedor_id: profile.id,
-        nombre: name
-      }).select().single();
-
-      if (pErr) {
-        alert("Error: " + pErr.message);
-        return;
-      }
-
-      const { error: vErr } = await supabase.from('variantes').insert({
-        producto_id: prod.id,
-        sku,
-        nombre_variante: variant,
-        stock,
-        precio_venta: salePrice,
-        costo_produccion: cost
+      const input = form.querySelector('.com-input');
+      await supabase.from('muro_comentarios').insert({
+        anuncio_id: form.dataset.id,
+        usuario_id: state.user.id,
+        nombre_mostrar: myName,
+        comentario: input.value.trim()
       });
+      renderMuro(container);
+    };
+  });
+};
 
-      if (vErr) alert("Error variante: " + vErr.message);
-      else {
-        alert("Producto y variante guardados correctamente.");
-        document.getElementById('addProductForm').reset();
-      }
+// ==========================================
+// 5. MÓDULO: MENSAJES INTERNOS (SIN TELÉFONOS)
+// ==========================================
+const renderMensajes = async (container) => {
+  const [{ data: staff }, { data: emps }] = await Promise.all([
+    supabase.from('perfiles_harus').select('id, nombre, rol'),
+    supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo')
+  ]);
+
+  const contacts = [
+    ...(staff || []).map(s => ({ id: s.id, label: `${s.nombre} (Haruss)` })),
+    ...(emps || []).map(e => ({ id: e.id, label: e.nombre_marca }))
+  ].filter(c => c.id !== state.user.id);
+
+  if (!state.selectedChatUser && contacts.length > 0) state.selectedChatUser = contacts[0].id;
+
+  let msgs = [];
+  if (state.selectedChatUser) {
+    await supabase.from('mensajes_internos')
+      .update({ leido: true })
+      .eq('remitente_id', state.selectedChatUser)
+      .eq('destinatario_id', state.user.id);
+
+    const { data } = await supabase.from('mensajes_internos')
+      .select('*')
+      .or(`and(remitente_id.eq.${state.user.id},destinatario_id.eq.${state.selectedChatUser}),and(remitente_id.eq.${state.selectedChatUser},destinatario_id.eq.${state.user.id})`)
+      .order('creado_el', { ascending: true });
+    msgs = data || [];
+  }
+
+  container.innerHTML = `
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Mensajes Internos</h3>
+      <div class="form-group">
+        <label>Chatear con:</label>
+        <select id="chatSelect" class="form-input">
+          ${contacts.map(c => `<option value="${c.id}" ${c.id === state.selectedChatUser ? 'selected' : ''}>${c.label}</option>`).join('')}
+        </select>
+      </div>
+      <div style="border:1px solid #e2e8f0; border-radius:8px; padding:12px; height:280px; overflow-y:auto; background:#f8fafc; margin-bottom:10px;">
+        ${msgs.length === 0 ? '<p style="color:#718096; font-size:13px;">Inicia la conversación.</p>' : msgs.map(m => {
+          const mine = m.remitente_id === state.user.id;
+          return `
+            <div style="text-align:${mine ? 'right' : 'left'}; margin-bottom:8px;">
+              <span style="display:inline-block; padding:8px 12px; border-radius:10px; font-size:13px; background:${mine ? '#cde5ff' : '#ffdce5'};">
+                ${m.mensaje}
+              </span><br>
+              <small style="font-size:10px; color:#718096;">${fmtDate(m.creado_el)}</small>
+            </div>
+          `;
+        }).join('')}
+      </div>
+      <form id="chatForm" style="display:flex; gap:8px;">
+        <input type="text" id="chatInput" class="form-input" placeholder="Escribe tu mensaje..." required />
+        <button type="submit" class="btn">Enviar</button>
+      </form>
+    </section>
+  `;
+
+  document.getElementById('chatSelect').onchange = (e) => {
+    state.selectedChatUser = e.target.value;
+    renderShell();
+  };
+
+  document.getElementById('chatForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const txt = document.getElementById('chatInput').value.trim();
+    if (!txt || !state.selectedChatUser) return;
+    await supabase.from('mensajes_internos').insert({
+      remitente_id: state.user.id,
+      destinatario_id: state.selectedChatUser,
+      mensaje: txt
     });
+    renderMensajes(container);
+  };
+};
 
-    // Solicitar reserva
-    document.getElementById('bookingForm').addEventListener('submit', async (e) => {
+// ==========================================
+// 6. MÓDULO: MAPA DE RACKS (PLANTA + FRONTAL 5 NIVELES)
+// ==========================================
+const renderMapa = async (container) => {
+  const [{ data: cfg }, { data: slots }, { data: emps }] = await Promise.all([
+    supabase.from('config_showroom').select('*').eq('id', 1).single(),
+    supabase.from('racks_espacios').select('*'),
+    supabase.from('emprendedores').select('id, nombre_marca, logo_url').eq('estado', 'activo').order('nombre_marca')
+  ]);
+
+  const leftCount = cfg?.racks_izquierda || 0;
+  const rightCount = cfg?.racks_derecha || 0;
+  const empMap = Object.fromEntries((emps || []).map(e => [e.id, e]));
+
+  const buildRackMini = (lado, num) => {
+    const occupied = (slots || []).filter(s => s.lado === lado && s.numero_rack === num && s.emprendedor_id).length;
+    const cls = occupied === 5 ? 'full' : occupied > 0 ? 'partial' : '';
+    const statusTxt = occupied === 5 ? 'LLENO (5/5)' : `${5 - occupied} libres`;
+    return `<div class="rack-mini ${cls}" data-lado="${lado}" data-num="${num}">Rack ${num}<br><small>${statusTxt}</small></div>`;
+  };
+
+  container.innerHTML = `
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Mapa del Showroom (Vista de Planta)</h3>
+      ${isAdmin() ? `
+        <form id="cfgRacksForm" style="display:flex; gap:10px; flex-wrap:wrap; margin-bottom:14px;">
+          <input type="number" id="numLeft" class="form-input" style="width:160px;" placeholder="Racks izquierda" min="0" value="${leftCount}" required />
+          <input type="number" id="numRight" class="form-input" style="width:160px;" placeholder="Racks derecha" min="0" value="${rightCount}" required />
+          <button type="submit" class="btn">Actualizar Racks</button>
+        </form>
+      ` : ''}
+
+      <p style="font-size:12px; color:#4a5568; text-align:center;">Haz clic en cualquier rack para ver sus 5 niveles de frente (abajo hacia arriba).</p>
+      <div class="showroom-floor">
+        <div class="floor-label">MOSTRADOR</div>
+        <div class="floor-middle">
+          <div class="rack-col">
+            ${Array.from({ length: leftCount }, (_, i) => buildRackMini('izquierda', i + 1)).join('')}
+          </div>
+          <div class="rack-col">
+            ${Array.from({ length: rightCount }, (_, i) => buildRackMini('derecha', i + 1)).join('')}
+          </div>
+        </div>
+        <div class="floor-label">ENTRADA</div>
+      </div>
+    </section>
+  `;
+
+  if (isAdmin()) {
+    document.getElementById('cfgRacksForm').onsubmit = async (e) => {
       e.preventDefault();
-      const dt = document.getElementById('bookDate').value;
-      const accepted = document.getElementById('policyAccept').checked;
-
-      const { error } = await supabase.from('reservas_eventos').insert({
-        emprendedor_id: profile.id,
-        fecha_inicio: new Date(dt).toISOString(),
-        fecha_fin: new Date(new Date(dt).getTime() + 7200000).toISOString(),
-        politica_consumo_aceptada: accepted,
-        estado: 'solicitada'
+      await supabase.from('config_showroom').upsert({
+        id: 1,
+        racks_izquierda: parseInt(document.getElementById('numLeft').value),
+        racks_derecha: parseInt(document.getElementById('numRight').value)
       });
+      renderMapa(container);
+    };
+  }
 
-      if (!error) alert("Solicitud de reserva enviada a Betty y al equipo de Haruss Cake.");
-      else alert(error.message);
-    });
+  container.querySelectorAll('.rack-mini').forEach(el => {
+    el.onclick = () => openRackFrontModal(el.dataset.lado, parseInt(el.dataset.num), slots || [], emps || [], empMap, container);
+  });
+};
 
-    // Guardar personalización
-    document.getElementById('brandProfileForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const color_primario = document.getElementById('primaryColor').value;
-      const color_secundario = document.getElementById('secondaryColor').value;
-      const facebook_url = document.getElementById('fbUrl').value;
-      const instagram_url = document.getElementById('igUrl').value;
-      const whatsapp_num = document.getElementById('whaNum').value;
-      const pagina_web = document.getElementById('webUrl').value;
+const openRackFrontModal = (lado, num, slots, emps, empMap, parentContainer) => {
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
 
-      await supabase.from('emprendedores').update({
-        color_primario, color_secundario, facebook_url, instagram_url, whatsapp_num, pagina_web
-      }).eq('id', profile.id);
+  const levelHtml = [1, 2, 3, 4, 5].map(nivel => {
+    const slot = slots.find(s => s.lado === lado && s.numero_rack === num && s.nivel === nivel);
+    const emp = slot?.emprendedor_id ? empMap[slot.emprendedor_id] : null;
+    return `
+      <div class="rack-level-box">
+        <div>
+          <strong>Espacio ${nivel}</strong><br>
+          <span style="font-size:13px; color:#2d3748;">${emp ? emp.nombre_marca : 'Disponible'}</span>
+        </div>
+        ${isAdmin() ? `
+          <input list="empsList" class="form-input rack-assign-input" data-nivel="${nivel}"
+            style="width:170px;" placeholder="Buscar marca..." value="${emp ? emp.nombre_marca : ''}" />
+        ` : ''}
+      </div>
+    `;
+  }).join('');
 
-      applyTheme(color_primario, color_secundario);
-      alert("Colores y enlaces de Five Friends guardados.");
-    });
+  modal.innerHTML = `
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;">Rack ${num} (${lado})</h3>
+        <button id="closeRackModal" class="btn btn-secondary" style="padding:4px 10px;">X</button>
+      </div>
+      <datalist id="empsList">
+        ${emps.map(e => `<option value="${e.nombre_marca}"></option>`).join('')}
+      </datalist>
+      <div class="rack-front-view">${levelHtml}</div>
+      ${isAdmin() ? `<button id="saveRackBtn" class="btn" style="width:100%; margin-top:12px;">Guardar Espacios</button>` : ''}
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('closeRackModal').onclick = () => modal.remove();
+
+  if (isAdmin()) {
+    document.getElementById('saveRackBtn').onclick = async () => {
+      const inputs = modal.querySelectorAll('.rack-assign-input');
+      for (const inp of inputs) {
+        const nivel = parseInt(inp.dataset.nivel);
+        const val = inp.value.trim();
+        const found = emps.find(e => e.nombre_marca.toLowerCase() === val.toLowerCase());
+        await supabase.from('racks_espacios').upsert({
+          lado, numero_rack: num, nivel, emprendedor_id: found ? found.id : null
+        }, { onConflict: 'lado,numero_rack,nivel' });
+      }
+      modal.remove();
+      renderMapa(parentContainer);
+    };
   }
 };
 
-const initApp = async () => {
-  try {
-    const { data: { session }, error } = await supabase.auth.getSession();
-    if (error || !session) {
-      renderLogin();
-      return;
+// ==========================================
+// 7. MÓDULO: STOCK (DOBLE APROBACIÓN + EXCEL)
+// ==========================================
+const renderStock = async (container) => {
+  const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
+  const selectedEmpId = isStaff() ? (emps?.[0]?.id || null) : state.user.id;
+
+  const renderInner = async (empId) => {
+    const [{ data: prods }, { data: moves }] = await Promise.all([
+      empId ? supabase.from('productos_showroom').select('*').eq('emprendedor_id', empId).order('nombre') : { data: [] },
+      empId ? supabase.from('movimientos_stock').select('*').eq('emprendedor_id', empId).order('solicitado_el', { ascending: false }) : { data: [] }
+    ]);
+
+    const bodyEl = document.getElementById('stockBody');
+    bodyEl.innerHTML = `
+      ${state.role === 'emprendedor' ? `
+        <div class="card-panel">
+          <h4 style="margin-top:0;">Solicitar Ingreso / Retiro de Stock</h4>
+          <form id="newProdForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px;">
+            <input type="text" id="npNombre" class="form-input" placeholder="Producto" required />
+            <input type="number" step="0.01" id="npPrecio" class="form-input" placeholder="Precio ($)" required />
+            <input type="number" id="npCant" class="form-input" placeholder="Cantidad" required min="1" />
+            <input type="text" id="npDesc" class="form-input" placeholder="Descripción" />
+            <button type="submit" class="btn">Solicitar Ingreso</button>
+          </form>
+        </div>
+      ` : ''}
+
+      <div class="card-panel">
+        <h4 style="margin-top:0;">Productos en Showroom</h4>
+        <table style="width:100%; border-collapse:collapse; font-size:13px;">
+          <thead><tr style="border-bottom:1px solid #cbd5e0;"><th>Producto</th><th>Descripción</th><th>Precio</th><th>Stock</th></tr></thead>
+          <tbody>
+            ${(prods || []).map(p => `
+              <tr style="border-bottom:1px solid #edf2f7;">
+                <td>${p.nombre}</td><td>${p.descripcion || '-'}</td><td>${fmtMoney(p.precio)}</td><td><strong>${p.stock}</strong></td>
+              </tr>
+            `).join('') || '<tr><td colspan="4" style="color:#718096;">Sin productos registrados.</td></tr>'}
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card-panel">
+        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;">
+          <h4 style="margin:0;">Historial de Movimientos</h4>
+          <div style="display:flex; gap:6px; align-items:center; flex-wrap:wrap;">
+            <input type="date" id="stkStart" class="form-input" style="width:auto;" />
+            <input type="date" id="stkEnd" class="form-input" style="width:auto;" />
+            <button id="expStkBtn" class="btn btn-secondary">Descargar Excel</button>
+          </div>
+        </div>
+        <div style="margin-top:10px; font-size:13px;">
+          ${(moves || []).map(m => `
+            <div style="border-bottom:1px solid #edf2f7; padding:8px 0; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+              <div>
+                <strong>${m.tipo.toUpperCase()}</strong> · ${m.datos_nuevos?.nombre || 'Producto'} (${m.cantidad_cambio > 0 ? '+' : ''}${m.cantidad_cambio})<br>
+                <small style="color:#718096;">${fmtDate(m.solicitado_el)} · Estado: <strong>${m.estado}</strong> ${m.motivo_rechazo ? `(${m.motivo_rechazo})` : ''}</small>
+              </div>
+              ${isAdmin() && m.estado === 'pendiente' ? `
+                <div style="display:flex; gap:6px;">
+                  <button class="btn app-move-btn" data-id="${m.id}" style="padding:4px 10px;">Aprobar</button>
+                  <button class="btn btn-secondary rej-move-btn" data-id="${m.id}" style="padding:4px 10px;">Rechazar</button>
+                </div>
+              ` : ''}
+            </div>
+          `).join('') || '<p style="color:#718096;">Sin movimientos aún.</p>'}
+        </div>
+      </div>
+    `;
+
+    const npForm = document.getElementById('newProdForm');
+    if (npForm) {
+      npForm.onsubmit = async (e) => {
+        e.preventDefault();
+        const nombre = document.getElementById('npNombre').value.trim();
+        const precio = parseFloat(document.getElementById('npPrecio').value);
+        const stock = parseInt(document.getElementById('npCant').value);
+        const descripcion = document.getElementById('npDesc').value.trim();
+
+        await supabase.from('movimientos_stock').insert({
+          emprendedor_id: state.user.id,
+          tipo: 'ingreso',
+          cantidad_cambio: stock,
+          datos_nuevos: { nombre, precio, stock, descripcion },
+          estado: 'pendiente'
+        });
+        alert('Solicitud enviada. Betty debe aprobarla para que aparezca en el stock.');
+        renderInner(empId);
+      };
     }
 
-    const uid = session.user.id;
-    // 1. Intentar cargar como staff de Haruss Cake
-    const { data: harusStaff } = await supabase.from('perfiles_harus').select('*').eq('id', uid).single();
+    bodyEl.querySelectorAll('.app-move-btn').forEach(btn => {
+      btn.onclick = async () => {
+        const move = (moves || []).find(x => x.id === btn.dataset.id);
+        if (!move) return;
+        const d = move.datos_nuevos || {};
+        if (move.tipo === 'ingreso' && !move.producto_id) {
+          await supabase.from('productos_showroom').insert({
+            emprendedor_id: move.emprendedor_id,
+            nombre: d.nombre,
+            precio: d.precio,
+            stock: d.stock,
+            descripcion: d.descripcion || ''
+          });
+        }
+        await supabase.from('movimientos_stock').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', move.id);
+        renderShell();
+      };
+    });
 
-    if (harusStaff) {
-      renderDashboard(harusStaff, harusStaff.rol);
-      return;
-    }
+    bodyEl.querySelectorAll('.rej-move-btn').forEach(btn => {
+      btn.onclick = async () => {
+        const motivo = prompt('Motivo del rechazo (opcional):') || 'Sin motivo especificado';
+        await supabase.from('movimientos_stock').update({
+          estado: 'rechazado',
+          motivo_rechazo: motivo,
+          resuelto_el: new Date().toISOString()
+        }).eq('id', btn.dataset.id);
+        renderShell();
+      };
+    });
 
-    // 2. Intentar cargar como emprendedor
-    const { data: emp } = await supabase.from('emprendedores').select('*').eq('id', uid).single();
-    if (emp) {
-      renderDashboard(emp, 'emprendedor');
-      return;
-    }
+    document.getElementById('expStkBtn').onclick = () => {
+      const s = document.getElementById('stkStart').value;
+      const e = document.getElementById('stkEnd').value;
+      const filtered = (moves || []).filter(m => {
+        const dt = m.solicitado_el.slice(0, 10);
+        return (!s || dt >= s) && (!e || dt <= e);
+      });
+      exportToExcel(filtered, 'Movimientos_Stock_Haruss.xlsx');
+    };
+  };
 
-    // 3. Fallback de sesión si el perfil fue borrado
-    renderDashboard({ id: uid, nombre_marca: 'Emprendedor', nombre: 'Usuario' }, 'emprendedor');
-  } catch (err) {
-    console.error("Error al arrancar sesión:", err);
-    renderLogin();
+  container.innerHTML = `
+    <div class="card-panel">
+      <h3 style="margin-top:0;">Gestión de Stock</h3>
+      ${isStaff() ? `
+        <select id="stockEmpSelect" class="form-input">
+          ${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}
+        </select>
+      ` : ''}
+    </div>
+    <div id="stockBody"></div>
+  `;
+
+  if (isStaff() && document.getElementById('stockEmpSelect')) {
+    document.getElementById('stockEmpSelect').onchange = (e) => renderInner(e.target.value);
   }
+  await renderInner(selectedEmpId);
+};
+
+// ==========================================
+// 8. MÓDULO: VENTAS (MÉTODO DE PAGO + COMISIÓN TARJETA) Y CORTES
+// ==========================================
+const renderVentas = async (container) => {
+  const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
+  const filterEmpId = isStaff() ? null : state.user.id;
+
+  let salesQuery = supabase.from('ventas_showroom').select('*').order('creado_el', { ascending: false });
+  if (filterEmpId) salesQuery = salesQuery.eq('emprendedor_id', filterEmpId);
+  const { data: sales } = await salesQuery;
+
+  let cortesQuery = supabase.from('cortes_showroom').select('*').order('creado_el', { ascending: false });
+  if (filterEmpId) cortesQuery = cortesQuery.eq('emprendedor_id', filterEmpId);
+  const { data: cortes } = await cortesQuery;
+
+  container.innerHTML = `
+    ${isStaff() ? `
+      <section class="card-panel">
+        <h3 style="margin-top:0;">Registrar Venta</h3>
+        <form id="posForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px;">
+          <input list="posEmps" id="posEmpInput" class="form-input" placeholder="Buscar emprendedor..." required />
+          <datalist id="posEmps">${(emps || []).map(e => `<option value="${e.nombre_marca}"></option>`).join('')}</datalist>
+
+          <select id="posProdSelect" class="form-input" required><option value="">Selecciona producto</option></select>
+          <input type="number" id="posQty" class="form-input" min="1" value="1" placeholder="Cantidad" required />
+
+          <select id="posMetodo" class="form-input">
+            <option value="efectivo">Efectivo</option>
+            <option value="transferencia">Transferencia</option>
+            <option value="tarjeta">Tarjeta</option>
+          </select>
+          <input type="number" step="0.1" id="posComPct" class="form-input" placeholder="% Comisión tarjeta (ej. 3.5)" value="0" style="display:none;" />
+          <button type="submit" class="btn">Registrar Venta</button>
+        </form>
+        <div id="posPreview" style="margin-top:8px; font-size:13px; font-weight:600;"></div>
+      </section>
+    ` : ''}
+
+    <section class="card-panel">
+      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;">
+        <h3 style="margin:0;">Historial de Ventas</h3>
+        <div style="display:flex; gap:6px; flex-wrap:wrap;">
+          <input type="date" id="vStart" class="form-input" style="width:auto;" />
+          <input type="date" id="vEnd" class="form-input" style="width:auto;" />
+          <button id="expVentasBtn" class="btn btn-secondary">Descargar Excel</button>
+        </div>
+      </div>
+      <div style="margin-top:10px; font-size:13px;">
+        ${(sales || []).map(v => `
+          <div style="border-bottom:1px solid #edf2f7; padding:6px 0;">
+            <strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${v.metodo_pago.toUpperCase()}
+            ${v.comision_tarjeta_monto > 0 ? `<small>(+${fmtMoney(v.comision_tarjeta_monto)} comisión)</small>` : ''}
+            — <strong>${fmtMoney(v.total_cobrado)}</strong>
+            <br><small style="color:#718096;">${fmtDate(v.creado_el)}</small>
+          </div>
+        `).join('') || '<p style="color:#718096;">Sin ventas registradas.</p>'}
+      </div>
+    </section>
+
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Cortes</h3>
+      ${isAdmin() ? `
+        <form id="corteNewForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
+          <select id="corteEmp" class="form-input" style="width:auto;" required>
+            ${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}
+          </select>
+          <input type="number" step="0.01" id="corteMonto" class="form-input" style="width:140px;" placeholder="Monto ($)" required />
+          <button type="submit" class="btn">Marcar Corte</button>
+        </form>
+      ` : ''}
+      ${(cortes || []).map(c => `
+        <div style="border-bottom:1px solid #edf2f7; padding:8px 0; display:flex; justify-content:space-between; align-items:center;">
+          <span>Corte: <strong>${fmtMoney(c.monto_total)}</strong> · ${fmtDate(c.creado_el)} · <em>${c.estado}</em></span>
+          ${state.role === 'emprendedor' && c.estado === 'pendiente_emprendedor'
+            ? `<button class="btn app-corte-btn" data-id="${c.id}" style="padding:4px 10px;">Confirmar Recibido</button>`
+            : ''}
+        </div>
+      `).join('') || '<p style="color:#718096;">Sin cortes registrados.</p>'}
+    </section>
+  `;
+
+  if (isStaff()) {
+    let loadedProds = [];
+    const empInp = document.getElementById('posEmpInput');
+    const prodSel = document.getElementById('posProdSelect');
+    const metSel = document.getElementById('posMetodo');
+    const comInp = document.getElementById('posComPct');
+
+    empInp.onchange = async () => {
+      const found = (emps || []).find(e => e.nombre_marca.toLowerCase() === empInp.value.trim().toLowerCase());
+      if (!found) return;
+      const { data } = await supabase.from('productos_showroom').select('*').eq('emprendedor_id', found.id).gt('stock', 0);
+      loadedProds = data || [];
+      prodSel.innerHTML = loadedProds.map(p => `<option value="${p.id}">${p.nombre} — ${fmtMoney(p.precio)} (Stock: ${p.stock})</option>`).join('') || '<option value="">Sin stock</option>';
+    };
+
+    metSel.onchange = () => {
+      comInp.style.display = metSel.value === 'tarjeta' ? 'block' : 'none';
+      if (metSel.value !== 'tarjeta') comInp.value = 0;
+    };
+
+    document.getElementById('posForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const emp = (emps || []).find(x => x.nombre_marca.toLowerCase() === empInp.value.trim().toLowerCase());
+      const prod = loadedProds.find(p => p.id === prodSel.value);
+      const qty = parseInt(document.getElementById('posQty').value);
+      if (!emp || !prod) return alert('Selecciona emprendedor y producto válidos.');
+      if (qty > prod.stock) return alert('Cantidad supera el stock disponible.');
+
+      const subtotal = prod.precio * qty;
+      const pct = metSel.value === 'tarjeta' ? parseFloat(comInp.value || 0) : 0;
+      const comMonto = subtotal * (pct / 100);
+      const total = subtotal + comMonto;
+
+      await supabase.from('ventas_showroom').insert({
+        emprendedor_id: emp.id,
+        producto_id: prod.id,
+        producto_nombre: prod.nombre,
+        cantidad: qty,
+        precio_unitario: prod.precio,
+        subtotal,
+        metodo_pago: metSel.value,
+        comision_tarjeta_pct: pct,
+        comision_tarjeta_monto: comMonto,
+        total_cobrado: total,
+        registrado_por: state.profile.nombre
+      });
+      await supabase.from('productos_showroom').update({ stock: prod.stock - qty }).eq('id', prod.id);
+      alert(`Venta registrada. Total cobrado: ${fmtMoney(total)}`);
+      renderVentas(container);
+    };
+  }
+
+  if (isAdmin()) {
+    document.getElementById('corteNewForm').onsubmit = async (e) => {
+      e.preventDefault();
+      await supabase.from('cortes_showroom').insert({
+        emprendedor_id: document.getElementById('corteEmp').value,
+        monto_total: parseFloat(document.getElementById('corteMonto').value),
+        estado: 'pendiente_emprendedor'
+      });
+      renderVentas(container);
+    };
+  }
+
+  container.querySelectorAll('.app-corte-btn').forEach(btn => {
+    btn.onclick = async () => {
+      await supabase.from('cortes_showroom').update({ estado: 'aprobado', aprobado_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+      renderShell();
+    };
+  });
+
+  document.getElementById('expVentasBtn').onclick = () => {
+    const s = document.getElementById('vStart').value;
+    const e = document.getElementById('vEnd').value;
+    const filtered = (sales || []).filter(v => {
+      const dt = v.creado_el.slice(0, 10);
+      return (!s || dt >= s) && (!e || dt <= e);
+    });
+    exportToExcel(filtered, 'Ventas_Haruss.xlsx');
+  };
+};
+
+// ==========================================
+// 9. MÓDULO ADMIN: APROBACIÓN DE REGISTROS Y RENTAS
+// ==========================================
+const renderRegistros = async (container) => {
+  const { data: emps } = await supabase.from('emprendedores').select('*').order('creado_el', { ascending: false });
+
+  container.innerHTML = `
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Emprendedores y Solicitudes</h3>
+      ${(emps || []).map(e => `
+        <div style="border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:10px; background:#fff;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong>${e.nombre_marca}</strong> · <em>${e.estado.toUpperCase()}</em><br>
+              <small>Giro: ${e.giro || '-'} | Producto: ${e.tipo_producto}${e.tipo_producto_otro ? ' (' + e.tipo_producto_otro + ')' : ''}</small><br>
+              <small>Encargados: ${(e.encargados || []).join(', ')}</small>
+            </div>
+            ${e.estado === 'pendiente' ? `
+              <div style="display:flex; gap:6px;">
+                <button class="btn app-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}">Verificar y Aprobar</button>
+                <button class="btn btn-secondary rej-emp-btn" data-id="${e.id}">Rechazar</button>
+              </div>
+            ` : `
+              <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}">
+                Renta: ${e.renta_pagada_mes ? 'PAGADA ✅' : 'PENDIENTE ❌'}
+              </button>
+            `}
+          </div>
+        </div>
+      `).join('') || '<p>No hay emprendedores registrados.</p>'}
+    </section>
+  `;
+
+  container.querySelectorAll('.app-emp-btn').forEach(btn => {
+    btn.onclick = () => {
+      const modal = document.createElement('div');
+      modal.className = 'modal-bg';
+      modal.innerHTML = `
+        <div class="modal-card">
+          <h3 style="margin-top:0;">Aprobar: ${btn.dataset.marca}</h3>
+          <form id="appEmpForm">
+            <div class="form-group">
+              <label>Día de pago de renta (1-31)</label>
+              <input type="number" id="aeRenta" class="form-input" min="1" max="31" required />
+            </div>
+            <div class="form-group">
+              <label>Día de corte (1-31)</label>
+              <input type="number" id="aeCorte" class="form-input" min="1" max="31" required />
+            </div>
+            <div class="form-group">
+              <label>Día de visita (cada 2 semanas)</label>
+              <select id="aeVisita" class="form-input" required>
+                <option value="Lunes">Lunes</option>
+                <option value="Martes">Martes</option>
+                <option value="Miércoles">Miércoles</option>
+                <option value="Jueves">Jueves</option>
+                <option value="Viernes">Viernes</option>
+                <option value="Sábado">Sábado</option>
+                <option value="Domingo">Domingo</option>
+              </select>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button type="submit" class="btn" style="flex:1;">Aprobar Perfil</button>
+              <button type="button" id="cancelAE" class="btn btn-secondary">Cancelar</button>
+            </div>
+          </form>
+        </div>
+      `;
+      document.body.appendChild(modal);
+      document.getElementById('cancelAE').onclick = () => modal.remove();
+      document.getElementById('appEmpForm').onsubmit = async (e) => {
+        e.preventDefault();
+        await supabase.from('emprendedores').update({
+          estado: 'activo',
+          dia_pago_renta: parseInt(document.getElementById('aeRenta').value),
+          dia_corte: parseInt(document.getElementById('aeCorte').value),
+          dia_visita: document.getElementById('aeVisita').value
+        }).eq('id', btn.dataset.id);
+        modal.remove();
+        renderShell();
+      };
+    };
+  });
+
+  container.querySelectorAll('.rej-emp-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const motivo = prompt('Motivo de rechazo:') || 'Sin especificar';
+      await supabase.from('emprendedores').update({ estado: 'rechazado', motivo_rechazo: motivo }).eq('id', btn.dataset.id);
+      renderShell();
+    };
+  });
+
+  container.querySelectorAll('.tog-renta-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const current = btn.dataset.pagada === 'true';
+      await supabase.from('emprendedores').update({ renta_pagada_mes: !current }).eq('id', btn.dataset.id);
+      renderRegistros(container);
+    };
+  });
+};
+
+// ==========================================
+// 10. ARRANQUE DE LA APLICACIÓN
+// ==========================================
+const initApp = async () => {
+  const { data: { session } } = await supabase.auth.getSession();
+  if (!session) {
+    renderLogin();
+    return;
+  }
+
+  initInactivityTimeout();
+  state.user = session.user;
+  const uid = session.user.id;
+  const email = (session.user.email || '').toLowerCase();
+
+  const { data: staff } = await supabase.from('perfiles_harus').select('*').or(`id.eq.${uid},correo.eq.${email}`).maybeSingle();
+  if (staff) {
+    state.profile = staff;
+    state.role = staff.rol;
+    renderShell();
+    return;
+  }
+
+  const { data: emp } = await supabase.from('emprendedores').select('*').eq('id', uid).maybeSingle();
+  if (emp) {
+    state.profile = emp;
+    state.role = 'emprendedor';
+    renderShell();
+    return;
+  }
+
+  renderLogin();
 };
 
 initApp();

@@ -4,6 +4,9 @@ import { exportToExcel } from './modules/exports.js';
 
 const app = document.getElementById('app');
 
+// ==========================================
+// UTILIDADES GENERALES Y TOAST EN VIVO
+// ==========================================
 const renderBaguetteFooter = () => `
   <div style="margin-top:14px; text-align:center;">
     <a href="https://five-friends-web.vercel.app/" target="_blank" rel="noopener noreferrer" class="baguette-btn">
@@ -12,11 +15,82 @@ const renderBaguetteFooter = () => `
   </div>
 `;
 
+const showToast = (title, body, onClick = null) => {
+  let wrap = document.getElementById('liveToastContainer');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.id = 'liveToastContainer';
+    document.body.appendChild(wrap);
+  }
+  const el = document.createElement('div');
+  el.className = 'live-toast';
+  el.innerHTML = `<strong>${title}</strong><div style="margin-top:2px; font-size:12px;">${body}</div>`;
+  if (onClick) {
+    el.onclick = () => { onClick(); el.remove(); };
+  }
+  wrap.appendChild(el);
+  if (navigator.vibrate) {
+    try { navigator.vibrate(120); } catch (_) {}
+  }
+  setTimeout(() => { el.remove(); }, 5000);
+};
+
+// Indicador de conexión / Sin internet
+const updateOnlineBanner = () => {
+  let banner = document.getElementById('offlineBanner');
+  if (!navigator.onLine) {
+    if (!banner) {
+      banner = document.createElement('div');
+      banner.id = 'offlineBanner';
+      banner.className = 'offline-banner';
+      banner.textContent = 'Sin conexión a internet. Verifica tu señal antes de guardar cambios.';
+      document.body.prepend(banner);
+    }
+  } else if (banner) {
+    banner.remove();
+  }
+};
+window.addEventListener('online', updateOnlineBanner);
+window.addEventListener('offline', updateOnlineBanner);
+updateOnlineBanner();
+
+// Auditoría
+const logAudit = async (accion, detalle) => {
+  try {
+    const nombre = state.role === 'emprendedor' ? state.profile?.nombre_marca : state.profile?.nombre;
+    await supabase.from('auditoria_haruss').insert({
+      usuario_id: state.user?.id || null,
+      usuario_nombre: nombre || 'Sistema',
+      rol: state.role || '-',
+      accion,
+      detalle
+    });
+  } catch (err) {
+    console.warn('Audit skip:', err);
+  }
+};
+
+// Copiar / WhatsApp
+const shareWhatsApp = (text) => {
+  const url = `https://wa.me/?text=${encodeURIComponent(text)}`;
+  window.open(url, '_blank', 'noopener,noreferrer');
+};
+
+const copyText = async (text) => {
+  try {
+    await navigator.clipboard.writeText(text);
+    showToast('Copiado', 'Resumen copiado al portapapeles.');
+  } catch (_) {
+    alert(text);
+  }
+};
+
 let deferredInstallPrompt = null;
 let countdownTimerId = null;
+let realtimeChannel = null;
 
 // ==========================================
-// TEMA CLARO / OSCURO (SOL Y LUNA)
+// TEMA CLARO / OSCURO
 // ==========================================
 const applyTheme = (theme) => {
   document.documentElement.setAttribute('data-theme', theme);
@@ -69,11 +143,10 @@ const handleInstallAppClick = async () => {
 const TERMS_HTML = `
   <div style="font-size:13px; line-height:1.55;">
     <p><strong>1. Uso de la Plataforma:</strong> Este portal es exclusivo para el control interno de Haruss Cake Showroom & Cafetería, su administración y los emprendimientos activos.</p>
-    <p><strong>2. Renta Mensual y Puntualidad:</strong> Cada emprendimiento tiene un monto de renta y día límite de pago acordados en su contrato. Todo pago posterior a la fecha límite registrará automáticamente los <em>días de retraso</em> para el historial de consistencia.</p>
-    <p><strong>3. Visitas Quincenales:</strong> Es responsabilidad del emprendedor acudir el día asignado cada 2 semanas para surtir, rotar y revisar sus productos. La administración confirmará asistencia o falta en el sistema.</p>
-    <p><strong>4. Asignación de Racks:</strong> La ubicación y prioridad de los espacios en los racks del showroom se determinan con base en la puntualidad de pago, asistencia a visitas quincenales y consistencia general.</p>
-    <p><strong>5. Doble Aprobación y Contratos:</strong> Todos los movimientos de stock (ingresos, ediciones y retiros), cortes de ventas y modificaciones al monto de renta requieren aprobación mutua.</p>
-    <p><strong>6. Privacidad de Datos:</strong> La información financiera, contratos y retrasos de cada marca son estrictamente privados y solo visibles para el titular y la administración de Haruss Cake.</p>
+    <p><strong>2. Renta Mensual y Puntualidad:</strong> Cada emprendimiento tiene un monto de renta y día límite de pago acordados en su contrato.</p>
+    <p><strong>3. Visitas Quincenales:</strong> Es responsabilidad del emprendedor acudir el día asignado cada 2 semanas para surtir, rotar y revisar sus productos.</p>
+    <p><strong>4. Doble Aprobación y Contratos:</strong> Todos los movimientos de stock (ingresos, ediciones y retiros), cortes de ventas y modificaciones al monto de renta requieren aprobación mutua.</p>
+    <p><strong>5. Privacidad de Datos:</strong> La información financiera, contratos y retrasos de cada marca son estrictamente privados y solo visibles para el titular y la administración de Haruss Cake.</p>
   </div>
 `;
 
@@ -109,7 +182,7 @@ const openTermsModal = (requireAccept = false, onAccept = null) => {
 // ==========================================
 // MODAL DE DOBLE CONFIRMACIÓN
 // ==========================================
-const showDoubleConfirm = ({ title, message, warning, confirmLabel = 'Sí, eliminar definitivamente', onConfirm }) => {
+const showDoubleConfirm = ({ title, message, warning, confirmLabel = 'Sí, confirmar', onConfirm }) => {
   const modal = document.createElement('div');
   modal.className = 'modal-bg';
   let step = 1;
@@ -203,11 +276,23 @@ const showLoader = (container) => {
   container.innerHTML = `<div class="oven-loader"><div class="oven-spinner"></div><span>Horno precalentándose...</span></div>`;
 };
 
+// ==========================================
+// ESTADO GLOBAL Y PERSISTENCIA DE PESTAÑA
+// ==========================================
+const VALID_TABS = ['inicio', 'muro', 'mensajes', 'mapa', 'stock', 'ventas', 'perfil', 'registros', 'auditoria', 'privacidad'];
+const getInitialTab = () => {
+  const hashTab = (window.location.hash || '').replace('#', '').trim();
+  if (VALID_TABS.includes(hashTab)) return hashTab;
+  const saved = localStorage.getItem('haruss_active_tab');
+  if (VALID_TABS.includes(saved)) return saved;
+  return 'inicio';
+};
+
 let state = {
   user: null,
   role: null,
   profile: null,
-  activeTab: 'inicio',
+  activeTab: getInitialTab(),
   notifCount: 0,
   unreadMsgs: 0,
   pendingApps: 0,
@@ -215,9 +300,26 @@ let state = {
   pendingCortes: 0,
   pendingRentChanges: 0,
   pendingPassReqs: 0,
-  selectedChatUser: null,
-  selectedStockEmpId: null
+  selectedChatUser: localStorage.getItem('haruss_chat_user') || null,
+  selectedStockEmpId: localStorage.getItem('haruss_stock_emp') || null
 };
+
+const setActiveTab = (tab) => {
+  state.activeTab = tab;
+  localStorage.setItem('haruss_active_tab', tab);
+  if (window.location.hash !== `#${tab}`) {
+    window.history.pushState(null, '', `#${tab}`);
+  }
+};
+
+window.addEventListener('hashchange', () => {
+  const hashTab = (window.location.hash || '').replace('#', '').trim();
+  if (state.user && VALID_TABS.includes(hashTab) && hashTab !== state.activeTab) {
+    state.activeTab = hashTab;
+    localStorage.setItem('haruss_active_tab', hashTab);
+    renderShell();
+  }
+});
 
 const isStaff = () => ['duena', 'admin', 'empleado'].includes(state.role);
 const isAdmin = () => ['duena', 'admin'].includes(state.role);
@@ -236,6 +338,17 @@ const fmtOnlyDate = (d) => {
 const getTodayDayName = () => {
   const days = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
   return days[new Date().getDay()];
+};
+
+const daysUntilDayOfMonth = (dayOfMonth) => {
+  if (!dayOfMonth) return null;
+  const hoy = new Date();
+  const y = hoy.getFullYear();
+  const m = hoy.getMonth();
+  let target = new Date(y, m, Number(dayOfMonth));
+  const todayMidnight = new Date(y, m, hoy.getDate());
+  if (target < todayMidnight) target = new Date(y, m + 1, Number(dayOfMonth));
+  return Math.round((target - todayMidnight) / 86400000);
 };
 
 const calcRentDelayDays = (diaPago, pagada) => {
@@ -271,11 +384,90 @@ const uploadContratoFile = async (empId, file) => {
 };
 
 // ==========================================
+// SUPABASE REALTIME (ACTUALIZACIÓN EN VIVO)
+// ==========================================
+const stopRealtime = () => {
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+};
+
+const startRealtime = () => {
+  stopRealtime();
+  if (!state.user) return;
+
+  realtimeChannel = supabase
+    .channel('haruss-live')
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensajes_internos' }, (payload) => {
+      const m = payload.new;
+      if (m.destinatario_id === state.user.id) {
+        showToast('Nuevo mensaje', m.mensaje.slice(0, 60), () => {
+          state.selectedChatUser = m.remitente_id;
+          localStorage.setItem('haruss_chat_user', m.remitente_id);
+          setActiveTab('mensajes');
+          renderShell();
+        });
+        if (state.activeTab === 'mensajes') {
+          const c = document.getElementById('tabContent');
+          if (c) renderMensajes(c);
+        } else {
+          refreshNotifications().then(updateTopBadges);
+        }
+      }
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'movimientos_stock' }, () => {
+      refreshNotifications().then(() => {
+        updateTopBadges();
+        if (state.activeTab === 'stock') {
+          const c = document.getElementById('tabContent');
+          if (c) renderStock(c);
+        }
+      });
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'cortes_showroom' }, () => {
+      refreshNotifications().then(() => {
+        updateTopBadges();
+        if (state.activeTab === 'ventas') {
+          const c = document.getElementById('tabContent');
+          if (c) renderVentas(c);
+        }
+      });
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'solicitudes_password' }, () => {
+      if (state.role === 'duena') {
+        showToast('Solicitud de contraseña', 'Alguien solicitó recuperar su acceso.', () => {
+          setActiveTab('privacidad');
+          renderShell();
+        });
+        refreshNotifications().then(() => {
+          updateTopBadges();
+          if (state.activeTab === 'privacidad') {
+            const c = document.getElementById('tabContent');
+            if (c) renderPrivacidad(c);
+          }
+        });
+      }
+    })
+    .subscribe();
+};
+
+const updateTopBadges = () => {
+  const menuBtn = document.getElementById('openDrawerBtn');
+  if (menuBtn) {
+    menuBtn.innerHTML = `☰ Menú ${state.notifCount > 0 ? `<span class="badge-notif">${state.notifCount}</span>` : ''}`;
+  }
+};
+
+// ==========================================
 // 1. LOGIN, OLVIDÉ MI CONTRASEÑA Y REGISTRO
 // ==========================================
 const renderLogin = () => {
+  stopRealtime();
   clearCountdownTimer();
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
+  const keepChecked = localStorage.getItem('haruss_keep_signed_in') !== 'false';
+
   app.innerHTML = `
     <div class="auth-card" style="max-width:420px; margin:32px auto;">
       <div style="display:flex; justify-content:flex-end; margin-bottom:6px;">
@@ -298,6 +490,10 @@ const renderLogin = () => {
           <label style="font-size:12px; font-weight:600;">Contraseña</label>
           <input type="password" id="loginPass" class="form-input" placeholder="Contraseña" autocomplete="off" required />
         </div>
+        <label style="display:flex; align-items:center; gap:8px; font-size:13px; margin-bottom:12px; cursor:pointer;">
+          <input type="checkbox" id="keepSignedInChk" ${keepChecked ? 'checked' : ''} />
+          <span>Mantener mi sesión iniciada</span>
+        </label>
         <button type="submit" class="btn" style="width:100%;">Iniciar Sesión</button>
       </form>
 
@@ -319,6 +515,8 @@ const renderLogin = () => {
   document.getElementById('loginThemeBtn').onclick = toggleTheme;
   document.getElementById('loginForm').onsubmit = async (e) => {
     e.preventDefault();
+    const keep = document.getElementById('keepSignedInChk').checked;
+    localStorage.setItem('haruss_keep_signed_in', keep ? 'true' : 'false');
     const { error } = await supabase.auth.signInWithPassword({
       email: toAuthEmail(document.getElementById('loginUser').value.trim()),
       password: document.getElementById('loginPass').value
@@ -337,7 +535,7 @@ const renderLogin = () => {
           <button id="closeForgotBtn" class="btn btn-secondary" style="padding:4px 10px;">X</button>
         </div>
         <p style="font-size:13px; color:var(--text-muted);">
-          Ingresa tu teléfono (10 dígitos) o correo. Le llegará una solicitud a <strong>Betty</strong> en su panel de <em>Contraseñas y Privacidad</em> para que te comparta tu clave y puedas entrar a cambiarla en tu Perfil.
+          Ingresa tu teléfono (10 dígitos) o correo. Le llegará una solicitud a <strong>Betty</strong> en su panel de <em>Contraseñas y Privacidad</em> para que te comparta tu clave.
         </p>
         <form id="forgotForm">
           <div class="form-group">
@@ -374,10 +572,7 @@ const renderLogin = () => {
       }
 
       const target = staff || emp;
-      if (!target) {
-        alert('No encontramos una cuenta con ese teléfono o correo.');
-        return;
-      }
+      if (!target) return alert('No encontramos una cuenta con ese teléfono o correo.');
 
       const { error } = await supabase.from('solicitudes_password').insert({
         usuario_id: target.id,
@@ -388,11 +583,8 @@ const renderLogin = () => {
         estado: 'pendiente'
       });
 
-      if (error) {
-        alert('Error al enviar solicitud: ' + error.message);
-        return;
-      }
-      alert('Solicitud enviada. Betty revisará tu petición en "Contraseñas y Privacidad" y te compartirá tu clave.');
+      if (error) return alert('Error al enviar solicitud: ' + error.message);
+      alert('Solicitud enviada. Betty revisará tu petición en "Contraseñas y Privacidad".');
       modal.remove();
     };
   };
@@ -554,7 +746,7 @@ const renderShell = async () => {
         <button id="logoutBtn" class="btn btn-secondary">Cerrar Sesión</button>
       </div>
     `;
-    document.getElementById('logoutBtn').onclick = logout;
+    document.getElementById('logoutBtn').onclick = () => { stopRealtime(); logout(); };
     return;
   }
 
@@ -566,10 +758,15 @@ const renderShell = async () => {
     { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
     { id: 'stock', label: 'Stock e Inventario', badge: state.pendingMoves },
     { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes },
-    { id: 'perfil', label: 'Perfil / Contraseña', badge: 0 }
+    { id: 'perfil', label: 'Perfil / QR / Clave', badge: 0 }
   ];
-  if (isAdmin()) menuItems.push({ id: 'registros', label: 'Emprendedores / Rentas', badge: state.pendingApps + state.pendingRentChanges });
-  if (state.role === 'duena') menuItems.push({ id: 'privacidad', label: 'Contraseñas y Privacidad', badge: state.pendingPassReqs });
+  if (isAdmin()) {
+    menuItems.push({ id: 'registros', label: 'Emprendedores / Rentas', badge: state.pendingApps + state.pendingRentChanges });
+    menuItems.push({ id: 'auditoria', label: 'Bitácora de Auditoría', badge: 0 });
+  }
+  if (state.role === 'duena') {
+    menuItems.push({ id: 'privacidad', label: 'Contraseñas y Privacidad', badge: state.pendingPassReqs });
+  }
 
   app.innerHTML = `
     <header class="top-bar">
@@ -615,7 +812,7 @@ const renderShell = async () => {
 
   document.getElementById('themeToggleBtn').onclick = toggleTheme;
   document.getElementById('installAppBtn').onclick = handleInstallAppClick;
-  document.getElementById('logoutBtn').onclick = logout;
+  document.getElementById('logoutBtn').onclick = () => { stopRealtime(); logout(); };
   document.getElementById('drawerTermsBtn').onclick = () => openTermsModal(false);
   document.getElementById('footerTermsLink').onclick = (e) => { e.preventDefault(); openTermsModal(false); };
 
@@ -627,7 +824,7 @@ const renderShell = async () => {
   overlay.onclick = closeDrawer;
 
   document.querySelectorAll('.drawer-item[data-tab]').forEach(btn => {
-    btn.onclick = () => { state.activeTab = btn.dataset.tab; closeDrawer(); renderShell(); };
+    btn.onclick = () => { setActiveTab(btn.dataset.tab); closeDrawer(); renderShell(); };
   });
 
   if (state.role === 'emprendedor' && !state.profile.terminos_aceptados_el) {
@@ -648,11 +845,13 @@ const renderShell = async () => {
   else if (state.activeTab === 'ventas') await renderVentas(container);
   else if (state.activeTab === 'perfil') await renderPerfil(container);
   else if (state.activeTab === 'registros' && isAdmin()) await renderRegistros(container);
+  else if (state.activeTab === 'auditoria' && isAdmin()) await renderAuditoria(container);
   else if (state.activeTab === 'privacidad' && state.role === 'duena') await renderPrivacidad(container);
+  else { setActiveTab('inicio'); await renderInicio(container); }
 };
 
 // ==========================================
-// 3. PÁGINA DE INICIO (OVERVIEW POR PERFIL)
+// 3. INICIO (STOCK BAJO + PRÓXIMOS CORTES)
 // ==========================================
 const renderInicio = async (container) => {
   const now = new Date();
@@ -660,13 +859,14 @@ const renderInicio = async (container) => {
   const todayISO = now.toISOString().slice(0, 10);
   const todayDayName = getTodayDayName();
 
-  const [{ data: sales }, { data: anuncios }, { data: visits }, { data: emps }, { data: rentReqs }, { data: cortes }] = await Promise.all([
+  const [{ data: sales }, { data: anuncios }, { data: visits }, { data: emps }, { data: rentReqs }, { data: cortes }, { data: allProds }] = await Promise.all([
     supabase.from('ventas_showroom').select('*').gte('creado_el', monthStart),
     supabase.from('muro_anuncios').select('*').eq('es_evento', true).gte('fecha_evento', now.toISOString()).order('fecha_evento', { ascending: true }),
     supabase.from('visitas_showroom').select('*').order('creado_el', { ascending: false }),
     supabase.from('emprendedores').select('*').order('nombre_marca'),
     supabase.from('solicitudes_renta').select('*').eq('estado', 'pendiente_emprendedor'),
-    supabase.from('cortes_showroom').select('*').eq('estado', 'pendiente_emprendedor')
+    supabase.from('cortes_showroom').select('*').eq('estado', 'pendiente_emprendedor'),
+    supabase.from('productos_showroom').select('*')
   ]);
 
   const activeEmps = (emps || []).filter(e => (e.estado || '').toLowerCase() === 'activo');
@@ -680,6 +880,11 @@ const renderInicio = async (container) => {
     const totalVentasMes = (sales || []).reduce((acc, v) => acc + Number(v.total_cobrado || 0), 0);
     const visitasHoy = activeEmps.filter(e => (e.dia_visita || '').toLowerCase() === todayDayName.toLowerCase());
     const conRetraso = activeEmps.filter(e => calcRentDelayDays(e.dia_pago_renta, e.renta_pagada_mes) > 0);
+    const lowStock = (allProds || []).filter(p => Number(p.stock) < 3);
+    const proximosCortes = activeEmps.filter(e => {
+      const d = daysUntilDayOfMonth(e.dia_corte);
+      return d !== null && d <= 3;
+    });
 
     container.innerHTML = `
       <div class="card-panel" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
@@ -690,12 +895,29 @@ const renderInicio = async (container) => {
         </div>
       </div>
 
+      ${proximosCortes.length > 0 ? `
+        <div class="card-panel" style="background:var(--accent-soft); border-color:var(--accent);">
+          <strong>⏰ Recordatorio de cortes próximos (3 días o menos):</strong><br>
+          <small>${proximosCortes.map(e => `${e.nombre_marca} (día ${e.dia_corte}, en ${daysUntilDayOfMonth(e.dia_corte)} días)`).join(' · ')}</small>
+        </div>
+      ` : ''}
+
       <div class="vitrina-grid">
         <div class="vitrina-card"><div class="vitrina-label">Ventas del mes</div><div class="vitrina-value">${fmtMoney(totalVentasMes)}</div></div>
         <div class="vitrina-card"><div class="vitrina-label">Solicitudes pendientes</div><div class="vitrina-value">${state.pendingApps + state.pendingMoves}</div></div>
-        <div class="vitrina-card"><div class="vitrina-label">Cortes por confirmar</div><div class="vitrina-value">${(cortes || []).length}</div></div>
+        <div class="vitrina-card"><div class="vitrina-label">Stock bajo (&lt;3 pzas)</div><div class="vitrina-value" style="color:${lowStock.length > 0 ? '#d97706' : '#2f855a'};">${lowStock.length}</div></div>
         <div class="vitrina-card"><div class="vitrina-label">Rentas con retraso</div><div class="vitrina-value" style="color:${conRetraso.length > 0 ? '#e53e3e' : '#2f855a'};">${conRetraso.length}</div></div>
       </div>
+
+      ${lowStock.length > 0 ? `
+        <section class="card-panel">
+          <h3 style="margin-top:0;">Productos con stock bajo (&lt;3 piezas)</h3>
+          ${lowStock.slice(0, 8).map(p => {
+            const marca = activeEmps.find(e => e.id === p.emprendedor_id)?.nombre_marca || 'Marca';
+            return `<div class="receipt-row"><div><strong>${p.nombre}</strong> · ${marca}</div><span class="badge-low-stock">${p.stock} pzas</span></div>`;
+          }).join('')}
+        </section>
+      ` : ''}
 
       <section class="card-panel">
         <h3 style="margin-top:0;">Visitas programadas para hoy (${todayDayName})</h3>
@@ -706,29 +928,13 @@ const renderInicio = async (container) => {
               <div><strong>${e.nombre_marca}</strong> · ${reg ? (reg.estado === 'asistio' ? '✅ Asistió' : '❌ No asistió') : 'Pendiente de confirmar'}</div>
               ${!reg ? `
                 <div style="display:flex; gap:6px;">
-                  <button class="btn mark-visit-btn" data-id="${e.id}" data-estado="asistio" style="padding:5px 10px;">Asistió</button>
-                  <button class="btn btn-secondary mark-visit-btn" data-id="${e.id}" data-estado="no_asistio" style="padding:5px 10px;">No asistió</button>
+                  <button class="btn mark-visit-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" data-estado="asistio" style="padding:5px 10px;">Asistió</button>
+                  <button class="btn btn-secondary mark-visit-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" data-estado="no_asistio" style="padding:5px 10px;">No asistió</button>
                 </div>
               ` : ''}
             </div>
           `;
         }).join('')}
-      </section>
-
-      <section class="card-panel">
-        <h3 style="margin-top:0;">Consistencia de Emprendedores (Racks)</h3>
-        ${activeEmps.map(e => {
-          const c = calcConsistencyScore(e, visits || []);
-          return `
-            <div class="receipt-row">
-              <div>
-                <strong>${e.nombre_marca}</strong> · <span class="medal-badge ${c.medal.cls}">${c.medal.label} (${c.score}%)</span><br>
-                <small style="color:var(--text-muted);">Renta: ${e.renta_pagada_mes ? 'Pagada' : (c.delay > 0 ? `Retraso ${c.delay} días` : 'Al corriente')} · Faltas: ${c.faltas}</small>
-              </div>
-              <small style="font-weight:700;">${fmtMoney(e.monto_renta)}/mes</small>
-            </div>
-          `;
-        }).join('') || '<p style="color:var(--text-muted);">Sin emprendedores activos.</p>'}
       </section>
 
       <section class="card-panel">
@@ -748,6 +954,7 @@ const renderInicio = async (container) => {
           registrado_por: state.profile.nombre
         });
         if (error) return alert('Error al guardar visita: ' + error.message);
+        await logAudit('Visita', `Marcó ${btn.dataset.estado} para ${btn.dataset.marca}`);
         await renderInicio(container);
       };
     });
@@ -756,9 +963,11 @@ const renderInicio = async (container) => {
     const totalMySales = mySales.reduce((acc, v) => acc + Number(v.total_cobrado || 0), 0);
     const myCortes = (cortes || []).filter(c => c.emprendedor_id === state.user.id);
     const myRentReqs = (rentReqs || []).filter(r => r.emprendedor_id === state.user.id);
+    const myLowStock = (allProds || []).filter(p => p.emprendedor_id === state.user.id && Number(p.stock) < 3);
     const me = activeEmps.find(e => e.id === state.user.id) || state.profile;
     const c = calcConsistencyScore(me, visits || []);
     const tocaHoy = (me.dia_visita || '').toLowerCase() === todayDayName.toLowerCase();
+    const diasCorte = daysUntilDayOfMonth(me.dia_corte);
 
     container.innerHTML = `
       <div class="card-panel" style="display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
@@ -769,7 +978,8 @@ const renderInicio = async (container) => {
         </div>
       </div>
 
-      ${tocaHoy ? `<div class="card-panel" style="background:var(--accent-soft); border-color:var(--accent);"><strong>🔔 ¡Hoy te toca visita al showroom (${todayDayName})!</strong> Recuerda pasar a surtir y rotar tu producto.</div>` : ''}
+      ${tocaHoy ? `<div class="card-panel" style="background:var(--accent-soft); border-color:var(--accent);"><strong>🔔 ¡Hoy te toca visita al showroom (${todayDayName})!</strong> Recuerda pasar a surtir tu producto.</div>` : ''}
+      ${diasCorte !== null && diasCorte <= 3 ? `<div class="card-panel" style="background:#fef3c7; border-color:#f59e0b;"><strong>⏰ Tu próximo corte es en ${diasCorte === 0 ? 'HOY' : `${diasCorte} días`}</strong> (día ${me.dia_corte}).</div>` : ''}
 
       ${myRentReqs.map(r => `
         <div class="card-panel" style="border:2px solid #f6ad55;">
@@ -788,13 +998,13 @@ const renderInicio = async (container) => {
         <div class="vitrina-card"><div class="vitrina-label">Mis ventas del mes</div><div class="vitrina-value">${fmtMoney(totalMySales)}</div></div>
         <div class="vitrina-card"><div class="vitrina-label">Cortes por aprobar</div><div class="vitrina-value">${myCortes.length}</div></div>
         <div class="vitrina-card"><div class="vitrina-label">Mi renta (Día ${me.dia_pago_renta || '-'})</div><div class="vitrina-value">${fmtMoney(me.monto_renta)}</div><small style="color:${me.renta_pagada_mes ? '#2f855a' : (c.delay > 0 ? '#e53e3e' : 'var(--text-muted)')};">${me.renta_pagada_mes ? 'PAGADA' : (c.delay > 0 ? `Retraso de ${c.delay} días` : 'Al corriente')}</small></div>
-        <div class="vitrina-card"><div class="vitrina-label">Visita quincenal</div><div class="vitrina-value" style="font-size:18px;">${me.dia_visita || '-'}</div></div>
+        <div class="vitrina-card"><div class="vitrina-label">Stock bajo (&lt;3)</div><div class="vitrina-value" style="color:${myLowStock.length > 0 ? '#d97706' : '#2f855a'};">${myLowStock.length}</div></div>
       </div>
 
-      ${me.contrato_url ? `
+      ${myLowStock.length > 0 ? `
         <section class="card-panel">
-          <h4 style="margin-top:0;">Mi Contrato Vigente</h4>
-          <a href="${me.contrato_url}" target="_blank" class="btn btn-secondary">Abrir mi contrato</a>
+          <h4 style="margin-top:0;">Productos por agotarse (resurtir pronto)</h4>
+          ${myLowStock.map(p => `<div class="receipt-row"><div><strong>${p.nombre}</strong></div><span class="badge-low-stock">${p.stock} pzas</span></div>`).join('')}
         </section>
       ` : ''}
 
@@ -812,6 +1022,7 @@ const renderInicio = async (container) => {
         const upd = { monto_renta: parseFloat(btn.dataset.monto) };
         if (btn.dataset.url) upd.contrato_url = btn.dataset.url;
         await supabase.from('emprendedores').update(upd).eq('id', state.user.id);
+        await logAudit('Renta aprobada', `Aprobó nueva renta de ${fmtMoney(btn.dataset.monto)}`);
         alert('Cambio de renta aprobado.');
         await renderShell();
       };
@@ -819,6 +1030,7 @@ const renderInicio = async (container) => {
     container.querySelectorAll('.rej-rent-btn').forEach(btn => {
       btn.onclick = async () => {
         await supabase.from('solicitudes_renta').update({ estado: 'rechazado', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+        await logAudit('Renta rechazada', `Rechazó solicitud de cambio de renta`);
         await renderShell();
       };
     });
@@ -883,14 +1095,12 @@ const renderMuro = async (container) => {
           const reacts = (reacciones || []).filter(r => r.anuncio_id === a.id);
           const myReact = reacts.find(r => r.usuario_id === state.user.id);
           const coms = (comentarios || []).filter(c => c.anuncio_id === a.id);
-          const excluidos = Array.isArray(a.excluidos) ? a.excluidos : [];
           return `
             <div class="card-panel">
               <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
                 <div>
                   <strong style="font-size:15px;">${a.es_evento ? '📅 ' : ''}${a.titulo}</strong><br>
                   <small style="color:var(--text-muted);">Publicado: ${fmtDate(a.creado_el)}</small>
-                  ${isAdmin() && excluidos.length > 0 ? `<br><span class="excluidos-tag">Oculto para: ${excluidos.length} ${excluidos.length === 1 ? 'marca' : 'marcas'}</span>` : ''}
                 </div>
                 ${isAdmin() ? `<button class="btn del-post-btn" data-id="${a.id}" data-titulo="${String(a.titulo).replace(/"/g, '&quot;')}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
               </div>
@@ -968,7 +1178,7 @@ const renderMuro = async (container) => {
 };
 
 // ==========================================
-// 5. MENSAJES INTERNOS (CON INDICADORES Y VALIDACIÓN)
+// 5. MENSAJES INTERNOS EN TIEMPO REAL
 // ==========================================
 const renderMensajes = async (container) => {
   const [{ data: staff }, { data: emps }, { data: unreadRows }] = await Promise.all([
@@ -989,23 +1199,19 @@ const renderMensajes = async (container) => {
     .filter(c => c.id !== state.user.id)
     .sort((a, b) => b.unread - a.unread || a.label.localeCompare(b.label));
 
-  if (!state.selectedChatUser && contacts.length > 0) state.selectedChatUser = contacts[0].id;
+  if (!state.selectedChatUser || !contacts.some(c => c.id === state.selectedChatUser)) {
+    state.selectedChatUser = contacts[0]?.id || null;
+  }
+  if (state.selectedChatUser) localStorage.setItem('haruss_chat_user', state.selectedChatUser);
 
   let msgs = [];
   if (state.selectedChatUser) {
-    await supabase
-      .from('mensajes_internos')
-      .update({ leido: true })
-      .eq('remitente_id', state.selectedChatUser)
-      .eq('destinatario_id', state.user.id)
-      .eq('leido', false);
-
+    await supabase.from('mensajes_internos').update({ leido: true }).eq('remitente_id', state.selectedChatUser).eq('destinatario_id', state.user.id).eq('leido', false);
     const { data, error: mErr } = await supabase
       .from('mensajes_internos')
       .select('*')
       .or(`and(remitente_id.eq.${state.user.id},destinatario_id.eq.${state.selectedChatUser}),and(remitente_id.eq.${state.selectedChatUser},destinatario_id.eq.${state.user.id})`)
       .order('creado_el', { ascending: true });
-
     if (mErr) alert('Error al cargar mensajes: ' + mErr.message);
     msgs = data || [];
   }
@@ -1014,10 +1220,10 @@ const renderMensajes = async (container) => {
 
   container.innerHTML = `
     <section class="card-panel">
-      <h3 style="margin-top:0;">Mensajes Internos (Comandas)</h3>
+      <h3 style="margin-top:0;">Mensajes Internos (En vivo)</h3>
       ${withUnread.length > 0 ? `
         <div style="background:var(--accent-soft); border:1px solid var(--accent); border-radius:8px; padding:10px; margin-bottom:10px;">
-          <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Tienes mensajes sin leer de:</div>
+          <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Mensajes sin leer de:</div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             ${withUnread.map(c => `<button type="button" class="btn quick-chat-btn" data-id="${c.id}" style="padding:4px 10px; font-size:12px;">${c.label} (${c.unread})</button>`).join('')}
           </div>
@@ -1042,9 +1248,9 @@ const renderMensajes = async (container) => {
   if (chatBox) chatBox.scrollTop = chatBox.scrollHeight;
 
   container.querySelectorAll('.quick-chat-btn').forEach(btn => {
-    btn.onclick = () => { state.selectedChatUser = btn.dataset.id; renderShell(); };
+    btn.onclick = () => { state.selectedChatUser = btn.dataset.id; localStorage.setItem('haruss_chat_user', btn.dataset.id); renderShell(); };
   });
-  document.getElementById('chatSelect').onchange = (e) => { state.selectedChatUser = e.target.value; renderShell(); };
+  document.getElementById('chatSelect').onchange = (e) => { state.selectedChatUser = e.target.value; localStorage.setItem('haruss_chat_user', e.target.value); renderShell(); };
   document.getElementById('chatForm').onsubmit = async (e) => {
     e.preventDefault();
     const texto = document.getElementById('chatInput').value.trim();
@@ -1055,10 +1261,7 @@ const renderMensajes = async (container) => {
       mensaje: texto,
       leido: false
     });
-    if (error) {
-      alert('Error al enviar mensaje: ' + error.message);
-      return;
-    }
+    if (error) return alert('Error al enviar mensaje: ' + error.message);
     renderMensajes(container);
   };
 };
@@ -1135,6 +1338,7 @@ const openRackFrontModal = async (lado, num, emps, empMap, parentContainer) => {
       });
       const { error } = await supabase.from('racks_espacios').upsert(rows, { onConflict: 'lado,numero_rack,nivel' });
       if (error) return alert('Error: ' + error.message);
+      await logAudit('Racks', `Actualizó Rack ${num} (${lado})`);
       modal.remove();
       await renderMapa(parentContainer);
     };
@@ -1142,7 +1346,7 @@ const openRackFrontModal = async (lado, num, emps, empMap, parentContainer) => {
 };
 
 // ==========================================
-// 7. STOCK (INDICADORES POR MARCA + EDITAR Y RETIRAR CON DOBLE APROBACIÓN)
+// 7. STOCK (BUSCADOR, FILTRO, EDITAR/RETIRAR + MOTIVO)
 // ==========================================
 const renderStock = async (container) => {
   const [{ data: emps }, { data: allPendingMoves }] = await Promise.all([
@@ -1166,17 +1370,28 @@ const renderStock = async (container) => {
     ? (state.selectedStockEmpId && empsWithBadges.some(e => e.id === state.selectedStockEmpId) ? state.selectedStockEmpId : (empsWithBadges[0]?.id || null))
     : state.user.id;
   state.selectedStockEmpId = selectedEmpId;
+  if (selectedEmpId) localStorage.setItem('haruss_stock_emp', selectedEmpId);
 
   const empsWithPending = empsWithBadges.filter(e => e.pending > 0);
+  let searchText = '';
+  let onlyInStock = false;
 
   const renderInner = async (empId) => {
     state.selectedStockEmpId = empId;
-    const [{ data: prods, error: pErr }, { data: moves, error: mErr }] = await Promise.all([
+    if (empId) localStorage.setItem('haruss_stock_emp', empId);
+    const [{ data: prods }, { data: moves }] = await Promise.all([
       empId ? supabase.from('productos_showroom').select('*').eq('emprendedor_id', empId).order('nombre') : { data: [] },
       empId ? supabase.from('movimientos_stock').select('*').eq('emprendedor_id', empId).order('solicitado_el', { ascending: false }) : { data: [] }
     ]);
-    if (pErr) console.error('Error cargando productos:', pErr);
-    if (mErr) console.error('Error cargando movimientos:', mErr);
+
+    const filteredProds = (prods || []).filter(p => {
+      if (onlyInStock && Number(p.stock) <= 0) return false;
+      if (searchText) {
+        const q = searchText.toLowerCase();
+        return (p.nombre || '').toLowerCase().includes(q) || (p.descripcion || '').toLowerCase().includes(q);
+      }
+      return true;
+    });
 
     const bodyEl = document.getElementById('stockBody');
     bodyEl.innerHTML = `
@@ -1193,11 +1408,19 @@ const renderStock = async (container) => {
         </div>` : ''}
 
       <div class="card-panel">
-        <h4 style="margin-top:0;">Productos en Despensa / Showroom</h4>
-        ${(prods || []).map(p => `
+        <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px; margin-bottom:10px;">
+          <h4 style="margin:0;">Productos en Showroom (${filteredProds.length})</h4>
+          <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+            <input type="text" id="stockSearchInp" class="form-input" placeholder="Buscar producto..." value="${searchText}" style="width:170px; padding:6px 10px;" />
+            <label style="font-size:12px; display:flex; align-items:center; gap:4px; cursor:pointer;">
+              <input type="checkbox" id="stockOnlyChk" ${onlyInStock ? 'checked' : ''} /> Solo con stock
+            </label>
+          </div>
+        </div>
+        ${filteredProds.map(p => `
           <div class="receipt-row" style="flex-wrap:wrap; gap:8px;">
             <div>
-              <strong>${p.nombre}</strong><br>
+              <strong>${p.nombre}</strong> ${Number(p.stock) < 3 ? `<span class="badge-low-stock">Stock bajo</span>` : ''}<br>
               <small style="color:var(--text-muted);">${p.descripcion || '-'} · ${fmtMoney(p.precio)}</small>
             </div>
             <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
@@ -1206,7 +1429,7 @@ const renderStock = async (container) => {
               <button class="btn ret-prod-btn" data-id="${p.id}" data-nombre="${String(p.nombre).replace(/"/g, '&quot;')}" data-stock="${p.stock}" style="background:#e53e3e; padding:4px 10px; font-size:12px;">Retirar</button>
             </div>
           </div>
-        `).join('') || '<p style="color:var(--text-muted);">Sin productos.</p>'}
+        `).join('') || '<p style="color:var(--text-muted);">Sin productos que coincidan.</p>'}
       </div>
 
       <div class="card-panel">
@@ -1222,12 +1445,12 @@ const renderStock = async (container) => {
             const d = m.datos_nuevos || {};
             const detalle = m.tipo === 'edicion'
               ? `${d.nombre || 'Producto'} · ${fmtMoney(d.precio)} · ${d.stock ?? 0} pzas`
-              : `${d.nombre || 'Producto'} (${m.cantidad_cambio > 0 ? '+' : ''}${m.cantidad_cambio})`;
+              : `${d.nombre || 'Producto'} (${m.cantidad_cambio > 0 ? '+' : ''}${m.cantidad_cambio})${d.motivo ? ` · Nota: ${d.motivo}` : ''}`;
             return `
               <div class="receipt-row" style="border-left-color:${(needAdminApp || needEmpApp) ? '#f6ad55' : (m.estado === 'aprobado' ? '#2f855a' : '#cbd5e0')};">
                 <div>
                   <strong>${tipoLabel}</strong> · ${detalle}<br>
-                  <small style="color:var(--text-muted);">${fmtDate(m.solicitado_el)} · <strong>${m.estado}</strong>${m.motivo_rechazo ? ` · Motivo: ${m.motivo_rechazo}` : ''}</small>
+                  <small style="color:var(--text-muted);">${fmtDate(m.solicitado_el)} · <strong>${m.estado}</strong>${m.motivo_rechazo ? ` · Motivo rechazo: ${m.motivo_rechazo}` : ''}</small>
                 </div>
                 ${(needAdminApp || needEmpApp) ? `
                   <div style="display:flex; gap:6px;">
@@ -1242,34 +1465,40 @@ const renderStock = async (container) => {
       </div>
     `;
 
-    // Solicitar ingreso nuevo
+    const sInp = document.getElementById('stockSearchInp');
+    if (sInp) {
+      sInp.oninput = (e) => { searchText = e.target.value; renderInner(empId); };
+      sInp.focus();
+      sInp.setSelectionRange(sInp.value.length, sInp.value.length);
+    }
+    const oChk = document.getElementById('stockOnlyChk');
+    if (oChk) oChk.onchange = (e) => { onlyInStock = e.target.checked; renderInner(empId); };
+
     const npForm = document.getElementById('newProdForm');
     if (npForm) {
       npForm.onsubmit = async (e) => {
         e.preventDefault();
         const cant = parseInt(document.getElementById('npCant').value, 10);
+        const nombreP = document.getElementById('npNombre').value.trim();
         const { error } = await supabase.from('movimientos_stock').insert({
           emprendedor_id: state.user.id,
           tipo: 'ingreso',
           cantidad_cambio: cant,
           datos_nuevos: {
-            nombre: document.getElementById('npNombre').value.trim(),
+            nombre: nombreP,
             precio: parseFloat(document.getElementById('npPrecio').value),
             stock: cant,
             descripcion: document.getElementById('npDesc').value.trim()
           },
           estado: 'pendiente'
         });
-        if (error) {
-          alert('Error al enviar solicitud de stock: ' + error.message);
-          return;
-        }
-        alert('Solicitud enviada. Betty debe aprobarla para que aparezca en el stock.');
+        if (error) return alert('Error al enviar solicitud de stock: ' + error.message);
+        await logAudit('Solicitud ingreso stock', `Solicitó +${cant} de ${nombreP}`);
+        showToast('Solicitud enviada', `Betty debe aprobar +${cant} de ${nombreP}.`);
         await renderInner(empId);
       };
     }
 
-    // Editar producto existente (con doble aprobación)
     bodyEl.querySelectorAll('.edit-prod-btn').forEach(btn => {
       btn.onclick = () => {
         const prod = (prods || []).find(x => x.id === btn.dataset.id);
@@ -1279,7 +1508,7 @@ const renderStock = async (container) => {
         modal.innerHTML = `
           <div class="modal-card" style="max-width:420px;">
             <h3 style="margin-top:0;">Editar producto</h3>
-            <p style="font-size:12px; color:var(--text-muted);">Este cambio se enviará para aprobación de ${isAdmin() ? 'el emprendedor' : 'Betty'} antes de aplicarse.</p>
+            <p style="font-size:12px; color:var(--text-muted);">Se enviará para aprobación de ${isAdmin() ? 'el emprendedor' : 'Betty'}.</p>
             <form id="editProdForm">
               <div class="form-group"><label>Nombre</label><input type="text" id="epNombre" class="form-input" value="${String(prod.nombre).replace(/"/g, '&quot;')}" required /></div>
               <div class="form-group"><label>Precio ($)</label><input type="number" step="0.01" id="epPrecio" class="form-input" value="${prod.precio}" required /></div>
@@ -1312,75 +1541,73 @@ const renderStock = async (container) => {
             estado: estadoInicial
           });
           if (error) return alert('Error al solicitar edición: ' + error.message);
-          alert(`Solicitud de edición enviada. ${isAdmin() ? 'El emprendedor' : 'Betty'} debe aprobarla.`);
+          await logAudit('Solicitud edición stock', `Editó ${prod.nombre}`);
+          showToast('Edición enviada', 'Pendiente de aprobación mutua.');
           modal.remove();
           await renderShell();
         };
       };
     });
 
-    // Retirar / eliminar producto (con doble aprobación)
     bodyEl.querySelectorAll('.ret-prod-btn').forEach(btn => {
-      btn.onclick = () => showDoubleConfirm({
-        title: 'Solicitar retiro de producto',
-        message: `¿Seguro que deseas retirar "${btn.dataset.nombre}" (${btn.dataset.stock} pzas) del stock?`,
-        warning: `Se enviará una solicitud para que ${isAdmin() ? 'el emprendedor' : 'Betty'} apruebe el retiro y se elimine del inventario.`,
-        confirmLabel: 'Sí, solicitar retiro',
-        onConfirm: async () => {
-          const estadoInicial = isAdmin() ? 'pendiente_emprendedor' : 'pendiente';
-          const { error } = await supabase.from('movimientos_stock').insert({
-            emprendedor_id: empId,
-            producto_id: btn.dataset.id,
-            tipo: 'retiro',
-            cantidad_cambio: -parseInt(btn.dataset.stock || '0', 10),
-            datos_nuevos: { nombre: btn.dataset.nombre, stock: 0 },
-            estado: estadoInicial
-          });
-          if (error) return alert('Error al solicitar retiro: ' + error.message);
-          alert(`Solicitud de retiro enviada. ${isAdmin() ? 'El emprendedor' : 'Betty'} debe aprobarla.`);
-          await renderShell();
-        }
-      });
+      btn.onclick = () => {
+        const motivo = prompt(`Motivo del retiro de "${btn.dataset.nombre}" (ej. bazar, empaque dañado):`) || 'Retiro solicitado';
+        showDoubleConfirm({
+          title: 'Solicitar retiro de producto',
+          message: `¿Seguro que deseas retirar "${btn.dataset.nombre}" (${btn.dataset.stock} pzas)?`,
+          warning: `Motivo: ${motivo}. Requiere aprobación de ${isAdmin() ? 'el emprendedor' : 'Betty'}.`,
+          confirmLabel: 'Sí, solicitar retiro',
+          onConfirm: async () => {
+            const estadoInicial = isAdmin() ? 'pendiente_emprendedor' : 'pendiente';
+            const { error } = await supabase.from('movimientos_stock').insert({
+              emprendedor_id: empId,
+              producto_id: btn.dataset.id,
+              tipo: 'retiro',
+              cantidad_cambio: -parseInt(btn.dataset.stock || '0', 10),
+              datos_nuevos: { nombre: btn.dataset.nombre, stock: 0, motivo },
+              estado: estadoInicial
+            });
+            if (error) return alert('Error al solicitar retiro: ' + error.message);
+            await logAudit('Solicitud retiro stock', `Solicitó retiro de ${btn.dataset.nombre}: ${motivo}`);
+            showToast('Retiro enviado', 'Pendiente de aprobación mutua.');
+            await renderShell();
+          }
+        });
+      };
     });
 
-    // Aprobar movimiento (ingreso, edición o retiro)
     bodyEl.querySelectorAll('.app-move-btn').forEach(btn => {
       btn.onclick = async () => {
         const move = (moves || []).find(x => x.id === btn.dataset.id);
         const d = move.datos_nuevos || {};
-
         if (move.tipo === 'ingreso' && !move.producto_id) {
           const { error: insErr } = await supabase.from('productos_showroom').insert({
-            emprendedor_id: move.emprendedor_id,
-            nombre: d.nombre,
-            precio: d.precio,
-            stock: d.stock,
-            descripcion: d.descripcion || ''
+            emprendedor_id: move.emprendedor_id, nombre: d.nombre, precio: d.precio, stock: d.stock, descripcion: d.descripcion || ''
           });
-          if (insErr) return alert('Error al agregar producto al stock: ' + insErr.message);
+          if (insErr) return alert('Error al agregar producto: ' + insErr.message);
         } else if (move.tipo === 'edicion' && move.producto_id) {
           const { error: editErr } = await supabase.from('productos_showroom').update({
-            nombre: d.nombre,
-            precio: d.precio,
-            stock: d.stock,
-            descripcion: d.descripcion || ''
+            nombre: d.nombre, precio: d.precio, stock: d.stock, descripcion: d.descripcion || ''
           }).eq('id', move.producto_id);
           if (editErr) return alert('Error al actualizar producto: ' + editErr.message);
         } else if (move.tipo === 'retiro' && move.producto_id) {
           const { error: delErr } = await supabase.from('productos_showroom').delete().eq('id', move.producto_id);
           if (delErr) return alert('Error al retirar producto: ' + delErr.message);
         }
-
         const { error: updErr } = await supabase.from('movimientos_stock').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', move.id);
         if (updErr) return alert('Error al aprobar movimiento: ' + updErr.message);
+        await logAudit('Movimiento aprobado', `${move.tipo.toUpperCase()} de ${d.nombre || 'Producto'}`);
         renderShell();
       };
     });
 
     bodyEl.querySelectorAll('.rej-move-btn').forEach(btn => {
       btn.onclick = async () => {
-        const { error } = await supabase.from('movimientos_stock').update({ estado: 'rechazado', motivo_rechazo: prompt('Motivo:') || '-', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
-        if (error) return alert('Error al rechazar movimiento: ' + error.message);
+        const motivo = prompt('Motivo obligatorio del rechazo:');
+        if (!motivo || !motivo.trim()) return alert('Debes escribir un motivo para rechazar.');
+        const { error } = await supabase.from('movimientos_stock').update({ estado: 'rechazado', motivo_rechazo: motivo.trim(), resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+        if (error) return alert('Error al rechazar: ' + error.message);
+        await logAudit('Movimiento rechazado', motivo.trim());
         renderShell();
       };
     });
@@ -1392,7 +1619,7 @@ const renderStock = async (container) => {
       <h3 style="margin-top:0;">Stock e Inventario</h3>
       ${isAdmin() && empsWithPending.length > 0 ? `
         <div style="background:var(--accent-soft); border:1px solid var(--accent); border-radius:8px; padding:10px; margin-bottom:10px;">
-          <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Emprendimientos con solicitudes pendientes de aprobar:</div>
+          <div style="font-size:12px; font-weight:700; margin-bottom:6px;">Emprendimientos con solicitudes pendientes:</div>
           <div style="display:flex; flex-wrap:wrap; gap:6px;">
             ${empsWithPending.map(e => `<button type="button" class="btn quick-stock-btn" data-id="${e.id}" style="padding:4px 10px; font-size:12px;">🔔 ${e.nombre_marca} (${e.pending})</button>`).join('')}
           </div>
@@ -1408,10 +1635,7 @@ const renderStock = async (container) => {
   `;
 
   container.querySelectorAll('.quick-stock-btn').forEach(btn => {
-    btn.onclick = () => {
-      document.getElementById('stockEmpSelect').value = btn.dataset.id;
-      renderInner(btn.dataset.id);
-    };
+    btn.onclick = () => { document.getElementById('stockEmpSelect').value = btn.dataset.id; renderInner(btn.dataset.id); };
   });
   if (isStaff() && document.getElementById('stockEmpSelect')) {
     document.getElementById('stockEmpSelect').onchange = (e) => renderInner(e.target.value);
@@ -1420,7 +1644,7 @@ const renderStock = async (container) => {
 };
 
 // ==========================================
-// 8. VENTAS Y CORTES
+// 8. VENTAS Y CORTES (+ WHATSAPP / COPIAR)
 // ==========================================
 const renderVentas = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
@@ -1446,27 +1670,50 @@ const renderVentas = async (container) => {
           <button type="submit" class="btn">Registrar Venta</button>
         </form>
       </section>` : ''}
+
     <section class="card-panel">
       <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;"><h3 style="margin:0;">Tickets de Ventas</h3><button id="expVentasBtn" class="btn btn-secondary">Descargar Excel</button></div>
       <div style="margin-top:10px;">
-        ${(sales || []).map(v => `
-          <div class="receipt-row">
-            <div><strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${String(v.metodo_pago).toUpperCase()} — <strong>${fmtMoney(v.total_cobrado)}</strong><br><small style="color:var(--text-muted);">${empMap[v.emprendedor_id] || 'Marca'} · ${fmtDate(v.creado_el)}</small></div>
-            ${isAdmin() ? `<button class="btn del-venta-btn" data-id="${v.id}" data-prod-id="${v.producto_id || ''}" data-prod-nombre="${String(v.producto_nombre).replace(/"/g, '&quot;')}" data-qty="${v.cantidad}" data-total="${fmtMoney(v.total_cobrado)}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
-          </div>
-        `).join('') || '<p style="color:var(--text-muted);">Sin ventas.</p>'}
+        ${(sales || []).map(v => {
+          const marca = empMap[v.emprendedor_id] || 'Marca';
+          const resumen = `Haruss Cake - Ticket\nMarca: ${marca}\nProducto: ${v.producto_nombre} (x${v.cantidad})\nPago: ${String(v.metodo_pago).toUpperCase()}\nTotal: ${fmtMoney(v.total_cobrado)}\nFecha: ${fmtDate(v.creado_el)}`;
+          return `
+            <div class="receipt-row" style="flex-wrap:wrap; gap:8px;">
+              <div><strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${String(v.metodo_pago).toUpperCase()} — <strong>${fmtMoney(v.total_cobrado)}</strong><br><small style="color:var(--text-muted);">${marca} · ${fmtDate(v.creado_el)}</small></div>
+              <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                <button class="btn btn-secondary wa-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">WhatsApp</button>
+                ${isAdmin() ? `<button class="btn del-venta-btn" data-id="${v.id}" data-prod-id="${v.producto_id || ''}" data-prod-nombre="${String(v.producto_nombre).replace(/"/g, '&quot;')}" data-qty="${v.cantidad}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
+              </div>
+            </div>
+          `;
+        }).join('') || '<p style="color:var(--text-muted);">Sin ventas.</p>'}
       </div>
     </section>
+
     <section class="card-panel">
       <h3 style="margin-top:0;">Cortes</h3>
       ${isAdmin() ? `<form id="corteNewForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin-bottom:12px;"><select id="corteEmp" class="form-input" required>${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}</select><input type="number" step="0.01" id="corteMonto" class="form-input" placeholder="Monto ($)" required /><input type="date" id="corteFecha" class="form-input" value="${todayISO}" required /><input type="text" id="corteNotas" class="form-input" placeholder="Notas" /><button type="submit" class="btn">Marcar Corte</button></form>` : ''}
       ${(cortes || []).map(c => {
         const isPend = c.estado === 'pendiente_emprendedor';
         const marca = empMap[c.emprendedor_id] || 'Marca';
-        return `<div class="receipt-row" style="border-left-color:${isPend ? '#f6ad55' : '#2f855a'};"><div><strong>${marca}</strong> · ${fmtMoney(c.monto_total)}<br><small style="color:var(--text-muted);">Fecha corte: ${fmtOnlyDate(c.fecha_corte || c.creado_el)} · ${isPend ? 'PENDIENTE' : 'APROBADO'}</small></div><div style="display:flex; gap:6px;">${state.role === 'emprendedor' && isPend ? `<button class="btn app-corte-btn" data-id="${c.id}">Confirmar</button>` : ''}${isAdmin() && isPend ? `<button class="btn del-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}" data-fecha="${fmtOnlyDate(c.fecha_corte || c.creado_el)}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}</div></div>`;
+        const resumen = `Haruss Cake - Corte\nMarca: ${marca}\nMonto: ${fmtMoney(c.monto_total)}\nFecha: ${fmtOnlyDate(c.fecha_corte || c.creado_el)}\nEstado: ${isPend ? 'PENDIENTE' : 'APROBADO'}${c.notas ? `\nNotas: ${c.notas}` : ''}`;
+        return `
+          <div class="receipt-row" style="border-left-color:${isPend ? '#f6ad55' : '#2f855a'}; flex-wrap:wrap; gap:8px;">
+            <div><strong>${marca}</strong> · ${fmtMoney(c.monto_total)}<br><small style="color:var(--text-muted);">Fecha corte: ${fmtOnlyDate(c.fecha_corte || c.creado_el)} · ${isPend ? 'PENDIENTE' : 'APROBADO'}</small></div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-secondary wa-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">WhatsApp</button>
+              <button class="btn btn-secondary copy-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">Copiar</button>
+              ${state.role === 'emprendedor' && isPend ? `<button class="btn app-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}">Confirmar</button>` : ''}
+              ${isAdmin() && isPend ? `<button class="btn del-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
+            </div>
+          </div>
+        `;
       }).join('') || '<p style="color:var(--text-muted);">Sin cortes.</p>'}
     </section>
   `;
+
+  container.querySelectorAll('.wa-btn').forEach(b => { b.onclick = () => shareWhatsApp(decodeURIComponent(b.dataset.text)); });
+  container.querySelectorAll('.copy-btn').forEach(b => { b.onclick = () => copyText(decodeURIComponent(b.dataset.text)); });
 
   if (isStaff()) {
     let loadedProds = [];
@@ -1493,23 +1740,27 @@ const renderVentas = async (container) => {
       const com = subtotal * (pct / 100);
       await supabase.from('ventas_showroom').insert({ emprendedor_id: emp.id, producto_id: prod.id, producto_nombre: prod.nombre, cantidad: qty, precio_unitario: prod.precio, subtotal, metodo_pago: metSel.value, comision_tarjeta_pct: pct, comision_tarjeta_monto: com, total_cobrado: subtotal + com, registrado_por: state.profile.nombre });
       await supabase.from('productos_showroom').update({ stock: prod.stock - qty }).eq('id', prod.id);
+      await logAudit('Venta registrada', `${emp.nombre_marca}: ${prod.nombre} x${qty} (${fmtMoney(subtotal + com)})`);
       renderVentas(container);
     };
   }
   if (isAdmin()) {
     document.getElementById('corteNewForm').onsubmit = async (e) => {
       e.preventDefault();
-      const { error } = await supabase.from('cortes_showroom').insert({ emprendedor_id: document.getElementById('corteEmp').value, monto_total: parseFloat(document.getElementById('corteMonto').value), fecha_corte: document.getElementById('corteFecha').value, notas: document.getElementById('corteNotas').value.trim() || null, estado: 'pendiente_emprendedor' });
+      const empId = document.getElementById('corteEmp').value;
+      const monto = parseFloat(document.getElementById('corteMonto').value);
+      const { error } = await supabase.from('cortes_showroom').insert({ emprendedor_id: empId, monto_total: monto, fecha_corte: document.getElementById('corteFecha').value, notas: document.getElementById('corteNotas').value.trim() || null, estado: 'pendiente_emprendedor' });
       if (error) return alert('Error: ' + error.message);
+      await logAudit('Corte creado', `${empMap[empId] || 'Marca'}: ${fmtMoney(monto)}`);
       renderShell();
     };
     container.querySelectorAll('.del-corte-btn').forEach(btn => {
-      btn.onclick = () => showDoubleConfirm({ title: 'Eliminar corte', message: `¿Seguro que quieres eliminar el corte de "${btn.dataset.marca}" por ${btn.dataset.monto}?`, warning: 'Solo aplica a cortes pendientes.', onConfirm: async () => { await supabase.from('cortes_showroom').delete().eq('id', btn.dataset.id); renderShell(); } });
+      btn.onclick = () => showDoubleConfirm({ title: 'Eliminar corte', message: `¿Eliminar corte de "${btn.dataset.marca}" por ${btn.dataset.monto}?`, warning: 'Solo aplica a cortes pendientes.', onConfirm: async () => { await supabase.from('cortes_showroom').delete().eq('id', btn.dataset.id); await logAudit('Corte eliminado', `${btn.dataset.marca} (${btn.dataset.monto})`); renderShell(); } });
     });
     container.querySelectorAll('.del-venta-btn').forEach(btn => {
       btn.onclick = () => showDoubleConfirm({
         title: 'Eliminar venta',
-        message: `¿Seguro que quieres eliminar "${btn.dataset.prodNombre}" (x${btn.dataset.qty})?`,
+        message: `¿Eliminar "${btn.dataset.prodNombre}" (x${btn.dataset.qty})?`,
         warning: `Se devolverán ${btn.dataset.qty} piezas al stock.`,
         onConfirm: async () => {
           if (btn.dataset.prodId) {
@@ -1517,29 +1768,66 @@ const renderVentas = async (container) => {
             if (prod) await supabase.from('productos_showroom').update({ stock: Number(prod.stock || 0) + parseInt(btn.dataset.qty, 10) }).eq('id', btn.dataset.prodId);
           }
           await supabase.from('ventas_showroom').delete().eq('id', btn.dataset.id);
+          await logAudit('Venta eliminada', `${btn.dataset.prodNombre} x${btn.dataset.qty}`);
           renderVentas(container);
         }
       });
     });
   }
   container.querySelectorAll('.app-corte-btn').forEach(btn => {
-    btn.onclick = async () => { await supabase.from('cortes_showroom').update({ estado: 'aprobado', aprobado_el: new Date().toISOString() }).eq('id', btn.dataset.id); renderShell(); };
+    btn.onclick = async () => {
+      await supabase.from('cortes_showroom').update({ estado: 'aprobado', aprobado_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+      await logAudit('Corte confirmado', `${btn.dataset.marca} (${btn.dataset.monto})`);
+      renderShell();
+    };
   });
   document.getElementById('expVentasBtn').onclick = () => exportToExcel(sales || [], 'Ventas_Haruss.xlsx');
 };
 
 // ==========================================
-// 9. PERFIL Y CAMBIO DE CONTRASEÑA (TODOS)
+// 9. PERFIL: CONTRASEÑA, ENCARGADOS, TARJETA QR
 // ==========================================
 const renderPerfil = async (container) => {
   const nombre = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
+  let myRackText = 'Sin asignar';
+  let myProdCount = 0;
+  if (state.role === 'emprendedor') {
+    const [{ data: racks }, { count }] = await Promise.all([
+      supabase.from('racks_espacios').select('lado, numero_rack, nivel').eq('emprendedor_id', state.user.id),
+      supabase.from('productos_showroom').select('*', { count: 'exact', head: true }).eq('emprendedor_id', state.user.id).gt('stock', 0)
+    ]);
+    if (racks && racks.length > 0) myRackText = racks.map(r => `Rack ${r.numero_rack} (${r.lado}, N${r.nivel})`).join(' · ');
+    myProdCount = count || 0;
+  }
+
+  const qrUrl = `https://api.qrserver.com/v1/create-qr-code/?size=160x160&data=${encodeURIComponent(window.location.origin + '#inicio')}`;
+
   container.innerHTML = `
-    <section class="card-panel" style="max-width:520px; margin:0 auto;">
+    <section class="card-panel" style="max-width:560px; margin:0 auto;">
       <h3 style="margin-top:0;">Mi Perfil</h3>
       <p style="font-size:13px; color:var(--text-muted);">
         Usuario: <strong>${nombre}</strong> · Rol: <strong>${state.role.toUpperCase()}</strong>
       </p>
-      <hr style="border:none; border-top:1px solid var(--border-color); margin:14px 0;" />
+
+      ${state.role === 'emprendedor' ? `
+        <div style="background:var(--bg-soft); border:1px solid var(--border-color); border-radius:10px; padding:12px; margin-bottom:14px; display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+          <img src="${qrUrl}" alt="QR Marca" style="width:92px; height:92px; border-radius:8px; background:#fff; padding:4px;" />
+          <div>
+            <strong>Tarjeta de Marca · ${nombre}</strong><br>
+            <small style="color:var(--text-muted);">Espacio: ${myRackText}</small><br>
+            <small style="color:var(--text-muted);">Productos con stock: ${myProdCount}</small><br>
+            <button type="button" id="printCardBtn" class="btn btn-secondary" style="margin-top:6px; padding:4px 10px; font-size:11px;">Imprimir Tarjeta</button>
+          </div>
+        </div>
+
+        <h4 style="margin-top:0;">Actualizar encargados (máx. 4)</h4>
+        <form id="encargadosForm" style="margin-bottom:14px;">
+          <input type="text" id="updEncs" class="form-input" value="${(state.profile.encargados || []).join(', ')}" placeholder="Nombres separados por coma" style="margin-bottom:8px;" />
+          <button type="submit" class="btn btn-secondary" style="width:100%;">Guardar encargados</button>
+        </form>
+        <hr style="border:none; border-top:1px solid var(--border-color); margin:14px 0;" />
+      ` : ''}
+
       <h4 style="margin-top:0;">Cambiar mi contraseña</h4>
       <form id="changePassForm" autocomplete="off">
         <div class="form-group">
@@ -1555,6 +1843,22 @@ const renderPerfil = async (container) => {
     </section>
   `;
 
+  const printBtn = document.getElementById('printCardBtn');
+  if (printBtn) printBtn.onclick = () => window.print();
+
+  const encForm = document.getElementById('encargadosForm');
+  if (encForm) {
+    encForm.onsubmit = async (e) => {
+      e.preventDefault();
+      const arr = document.getElementById('updEncs').value.split(',').map(s => s.trim()).filter(Boolean).slice(0, 4);
+      const { error } = await supabase.from('emprendedores').update({ encargados: arr }).eq('id', state.user.id);
+      if (error) return alert('Error: ' + error.message);
+      state.profile.encargados = arr;
+      await logAudit('Perfil actualizado', `Actualizó encargados de ${nombre}`);
+      showToast('Guardado', 'Lista de encargados actualizada.');
+    };
+  }
+
   document.getElementById('changePassForm').onsubmit = async (e) => {
     e.preventDefault();
     const p1 = document.getElementById('newPass1').value;
@@ -1569,7 +1873,7 @@ const renderPerfil = async (container) => {
     } else if (state.role !== 'duena') {
       await supabase.from('perfiles_harus').update({ clave_respaldo: p1 }).eq('id', state.user.id);
     }
-
+    await logAudit('Contraseña actualizada', `${nombre} cambió su contraseña`);
     alert('Contraseña actualizada correctamente.');
     document.getElementById('newPass1').value = '';
     document.getElementById('newPass2').value = '';
@@ -1608,12 +1912,12 @@ const renderRegistros = async (container) => {
             <div>
               <strong>${e.nombre_marca}</strong> · Renta: <strong>${fmtMoney(e.monto_renta)}</strong> (Día ${e.dia_pago_renta || '-'})<br>
               <small style="color:${e.renta_pagada_mes ? '#2f855a' : (delay > 0 ? '#e53e3e' : 'var(--text-muted)')};">
-                ${e.renta_pagada_mes ? `PAGADA${e.dias_retraso_ultimo_pago > 0 ? ` (con ${e.dias_retraso_ultimo_pago} días de retraso)` : ' (a tiempo)'}` : (delay > 0 ? `RETRASO DE ${delay} DÍAS` : 'Al corriente')}
+                ${e.renta_pagada_mes ? 'PAGADA' : (delay > 0 ? `RETRASO DE ${delay} DÍAS` : 'Al corriente')}
               </small>
               ${e.contrato_url ? ` · <a href="${e.contrato_url}" target="_blank" style="font-size:12px; color:var(--accent); font-weight:700;">Ver contrato</a>` : ''}
             </div>
             <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}" data-dia="${e.dia_pago_renta || ''}">${e.renta_pagada_mes ? 'Marcar No Pagada' : 'Marcar Pagada'}</button>
+              <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" data-pagada="${e.renta_pagada_mes}" data-dia="${e.dia_pago_renta || ''}">${e.renta_pagada_mes ? 'Marcar No Pagada' : 'Marcar Pagada'}</button>
               <button class="btn chg-renta-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" data-actual="${e.monto_renta || 0}">Cambiar Renta</button>
               <button class="btn del-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" style="background:#e53e3e;">Eliminar</button>
             </div>
@@ -1655,6 +1959,7 @@ const renderRegistros = async (container) => {
           contrato_url: contratoUrl
         }).eq('id', btn.dataset.id);
         if (error) return alert('Error: ' + error.message);
+        await logAudit('Emprendedor aprobado', btn.dataset.marca);
         modal.remove();
         renderShell();
       };
@@ -1668,11 +1973,10 @@ const renderRegistros = async (container) => {
       modal.innerHTML = `
         <div class="modal-card">
           <h3 style="margin-top:0;">Cambiar Renta: ${btn.dataset.marca}</h3>
-          <p style="font-size:13px; color:var(--text-muted);">Actual: ${fmtMoney(btn.dataset.actual)}. El emprendedor deberá aprobar el cambio.</p>
           <form id="chgRentForm">
-            <div class="form-group"><label>Nuevo monto de renta ($) *</label><input type="number" step="0.01" id="crMonto" class="form-input" required /></div>
-            <div class="form-group"><label>Motivo</label><input type="text" id="crMotivo" class="form-input" placeholder="Ej. Ajuste anual o cambio de espacio" /></div>
-            <div class="form-group"><label>Nuevo contrato (PDF o imagen)</label><input type="file" id="crContrato" class="form-input" accept=".pdf,image/*" /></div>
+            <div class="form-group"><label>Nuevo monto ($) *</label><input type="number" step="0.01" id="crMonto" class="form-input" required /></div>
+            <div class="form-group"><label>Motivo</label><input type="text" id="crMotivo" class="form-input" /></div>
+            <div class="form-group"><label>Nuevo contrato</label><input type="file" id="crContrato" class="form-input" accept=".pdf,image/*" /></div>
             <div style="display:flex; gap:8px;"><button type="submit" class="btn" style="flex:1;">Enviar Solicitud</button><button type="button" id="cancelCR" class="btn btn-secondary">Cancelar</button></div>
           </form>
         </div>
@@ -1684,16 +1988,12 @@ const renderRegistros = async (container) => {
         const file = document.getElementById('crContrato').files[0];
         const contratoUrl = await uploadContratoFile(btn.dataset.id, file);
         const { error } = await supabase.from('solicitudes_renta').insert({
-          emprendedor_id: btn.dataset.id,
-          monto_anterior: parseFloat(btn.dataset.actual || 0),
-          monto_nuevo: parseFloat(document.getElementById('crMonto').value),
-          contrato_url: contratoUrl,
-          motivo: document.getElementById('crMotivo').value.trim() || null,
-          solicitado_por: state.profile.nombre,
-          estado: 'pendiente_emprendedor'
+          emprendedor_id: btn.dataset.id, monto_anterior: parseFloat(btn.dataset.actual || 0),
+          monto_nuevo: parseFloat(document.getElementById('crMonto').value), contrato_url: contratoUrl,
+          motivo: document.getElementById('crMotivo').value.trim() || null, solicitado_por: state.profile.nombre, estado: 'pendiente_emprendedor'
         });
         if (error) return alert('Error: ' + error.message);
-        alert('Solicitud de cambio de renta enviada para aprobación del emprendedor.');
+        await logAudit('Solicitud cambio renta', btn.dataset.marca);
         modal.remove();
         renderShell();
       };
@@ -1705,21 +2005,19 @@ const renderRegistros = async (container) => {
       const current = btn.dataset.pagada === 'true';
       const delay = !current ? calcRentDelayDays(btn.dataset.dia, false) : 0;
       await supabase.from('emprendedores').update({
-        renta_pagada_mes: !current,
-        ultima_fecha_pago_renta: !current ? new Date().toISOString().slice(0, 10) : null,
-        dias_retraso_ultimo_pago: delay
+        renta_pagada_mes: !current, ultima_fecha_pago_renta: !current ? new Date().toISOString().slice(0, 10) : null, dias_retraso_ultimo_pago: delay
       }).eq('id', btn.dataset.id);
+      await logAudit('Renta actualizada', `${btn.dataset.marca}: ${!current ? 'PAGADA' : 'NO PAGADA'}`);
       renderRegistros(container);
     };
   });
 
   container.querySelectorAll('.del-emp-btn').forEach(btn => {
     btn.onclick = () => showDoubleConfirm({
-      title: 'Eliminar emprendimiento',
-      message: `¿Seguro que deseas eliminar a "${btn.dataset.marca}"?`,
-      warning: 'Se borrará su perfil, stock y espacios en racks.',
+      title: 'Eliminar emprendimiento', message: `¿Eliminar "${btn.dataset.marca}"?`, warning: 'Se borrará su perfil y stock.',
       onConfirm: async () => {
         await supabase.from('emprendedores').delete().eq('id', btn.dataset.id);
+        await logAudit('Emprendedor eliminado', btn.dataset.marca);
         renderShell();
       }
     });
@@ -1727,24 +2025,51 @@ const renderRegistros = async (container) => {
 };
 
 // ==========================================
-// 11. CONTRASEÑAS Y PRIVACIDAD (SOLO BETTY / DUEÑA)
+// 11. BITÁCORA DE AUDITORÍA (BETTY / ADMIN)
+// ==========================================
+const renderAuditoria = async (container) => {
+  const { data: logs, error } = await supabase
+    .from('auditoria_haruss')
+    .select('*')
+    .order('creado_el', { ascending: false })
+    .limit(100);
+
+  if (error) return container.innerHTML = `<div class="card-panel">Error cargando bitácora: ${error.message}</div>`;
+
+  container.innerHTML = `
+    <section class="card-panel">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <h3 style="margin:0;">Bitácora de Auditoría</h3>
+        <button id="expAuditBtn" class="btn btn-secondary">Descargar Excel</button>
+      </div>
+      <div style="margin-top:10px;">
+        ${(logs || []).map(l => `
+          <div class="receipt-row">
+            <div>
+              <strong>${l.accion}</strong> · ${l.detalle || '-'}<br>
+              <small style="color:var(--text-muted);">${l.usuario_nombre || 'Sistema'} (${l.rol || '-'}) · ${fmtDate(l.creado_el)}</small>
+            </div>
+          </div>
+        `).join('') || '<p style="color:var(--text-muted);">Aún no hay movimientos registrados.</p>'}
+      </div>
+    </section>
+  `;
+  document.getElementById('expAuditBtn').onclick = () => exportToExcel(logs || [], 'Auditoria_Haruss.xlsx');
+};
+
+// ==========================================
+// 12. CONTRASEÑAS Y PRIVACIDAD (SOLO BETTY)
 // ==========================================
 const renderPrivacidad = async (container) => {
-  const { data: reqs, error } = await supabase
-    .from('solicitudes_password')
-    .select('*')
-    .order('creado_el', { ascending: false });
-
-  if (error) alert('Error cargando solicitudes de contraseña: ' + error.message);
+  const { data: reqs, error } = await supabase.from('solicitudes_password').select('*').order('creado_el', { ascending: false });
+  if (error) alert('Error cargando solicitudes: ' + error.message);
 
   const list = reqs || [];
   container.innerHTML = `
     <section class="card-panel">
       <h3 style="margin-top:0;">Contraseñas y Privacidad (Solo Betty)</h3>
-      <p style="font-size:13px; color:var(--text-muted);">
-        Aquí llegan las solicitudes de emprendedores y administradores que olvidaron su contraseña. Una vez que se la compartas, diles que entren a su <strong>Perfil</strong> para cambiarla.
-      </p>
-      ${list.length === 0 ? '<p style="color:var(--text-muted);">No hay solicitudes de recuperación.</p>' : list.map(r => `
+      <p style="font-size:13px; color:var(--text-muted);">Aquí llegan las solicitudes de quienes olvidaron su contraseña.</p>
+      ${list.length === 0 ? '<p style="color:var(--text-muted);">No hay solicitudes.</p>' : list.map(r => `
         <div class="receipt-row" style="border-left-color:${r.estado === 'pendiente' ? '#f6ad55' : '#2f855a'};">
           <div>
             <strong>${r.nombre_mostrar || 'Usuario'}</strong> (${r.rol})<br>
@@ -1752,41 +2077,40 @@ const renderPrivacidad = async (container) => {
             <small>Clave registrada: <strong style="color:var(--accent);">${r.clave_actual || 'No registrada'}</strong></small><br>
             <small style="font-weight:700; color:${r.estado === 'pendiente' ? '#c05621' : '#2f855a'};">${r.estado.toUpperCase()}</small>
           </div>
-          ${r.estado === 'pendiente' ? `
-            <button class="btn mark-pass-done-btn" data-id="${r.id}" style="padding:5px 12px;">Marcar entregada</button>
-          ` : ''}
+          ${r.estado === 'pendiente' ? `<button class="btn mark-pass-done-btn" data-id="${r.id}" style="padding:5px 12px;">Marcar entregada</button>` : ''}
         </div>
       `).join('')}
     </section>
   `;
-
   container.querySelectorAll('.mark-pass-done-btn').forEach(btn => {
     btn.onclick = async () => {
-      await supabase
-        .from('solicitudes_password')
-        .update({ estado: 'entregada', resuelto_el: new Date().toISOString() })
-        .eq('id', btn.dataset.id);
+      await supabase.from('solicitudes_password').update({ estado: 'entregada', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
       renderShell();
     };
   });
 };
 
 // ==========================================
-// 12. ARRANQUE
+// 13. ARRANQUE
 // ==========================================
 const initApp = async () => {
   const { data: { session } } = await supabase.auth.getSession();
   if (!session) { renderLogin(); return; }
-  initInactivityTimeout();
+
+  // Solo activar cierre por inactividad si el usuario desmarcó "Mantener mi sesión iniciada"
+  if (localStorage.getItem('haruss_keep_signed_in') === 'false') {
+    initInactivityTimeout();
+  }
+
   state.user = session.user;
   const uid = session.user.id;
   const email = (session.user.email || '').toLowerCase();
 
   const { data: staff } = await supabase.from('perfiles_harus').select('*').or(`id.eq.${uid},correo.eq.${email}`).maybeSingle();
-  if (staff) { state.profile = staff; state.role = staff.rol; renderShell(); return; }
+  if (staff) { state.profile = staff; state.role = staff.rol; startRealtime(); renderShell(); return; }
 
   const { data: emp } = await supabase.from('emprendedores').select('*').eq('id', uid).maybeSingle();
-  if (emp) { state.profile = emp; state.role = 'emprendedor'; renderShell(); return; }
+  if (emp) { state.profile = emp; state.role = 'emprendedor'; startRealtime(); renderShell(); return; }
 
   renderLogin();
 };

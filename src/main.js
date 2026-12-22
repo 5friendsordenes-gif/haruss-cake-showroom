@@ -185,6 +185,7 @@ const renderRegisterModal = () => {
     const { error: dbErr } = await supabase.from('emprendedores').insert({
       id: authData.user.id,
       nombre_marca: marca,
+      nombre_titular: encargados[0] || marca,
       logo_url: logoUrl,
       encargados,
       telefono_login: tel,
@@ -247,13 +248,13 @@ const renderShell = async () => {
   await refreshNotifications();
 
   const nombreMostrar = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
-  const isPendiente = state.role === 'emprendedor' && state.profile.estado !== 'activo';
+  const isPendiente = state.role === 'emprendedor' && (state.profile.estado || '').toLowerCase() !== 'activo';
 
   if (isPendiente) {
     app.innerHTML = `
       <div class="auth-card" style="max-width:460px; margin:50px auto; text-align:center;">
         <h2>Cuenta en revisión</h2>
-        <p>${state.profile.estado === 'rechazado'
+        <p>${(state.profile.estado || '').toLowerCase() === 'rechazado'
           ? `Tu solicitud fue rechazada. Motivo: <strong>${state.profile.motivo_rechazo || 'Sin especificar'}</strong>`
           : 'Tu registro de <strong>' + state.profile.nombre_marca + '</strong> está pendiente de aprobación por Betty.'}</p>
         <button id="logoutBtn" class="btn btn-secondary">Cerrar Sesión</button>
@@ -944,33 +945,64 @@ const renderVentas = async (container) => {
 // 9. MÓDULO ADMIN: APROBACIÓN DE REGISTROS Y RENTAS
 // ==========================================
 const renderRegistros = async (container) => {
-  const { data: emps } = await supabase.from('emprendedores').select('*').order('creado_el', { ascending: false });
+  const { data: emps } = await supabase
+    .from('emprendedores')
+    .select('*')
+    .order('creado_el', { ascending: false });
+
+  const all = emps || [];
+  const pendientes = all.filter(e => !e.estado || e.estado.toLowerCase() === 'pendiente');
+  const activos = all.filter(e => (e.estado || '').toLowerCase() === 'activo');
+  const rechazados = all.filter(e => (e.estado || '').toLowerCase() === 'rechazado');
 
   container.innerHTML = `
     <section class="card-panel">
-      <h3 style="margin-top:0;">Emprendedores y Solicitudes</h3>
-      ${(emps || []).map(e => `
+      <h3 style="margin-top:0;">Solicitudes Pendientes de Aprobación (${pendientes.length})</h3>
+      ${pendientes.length === 0 ? '<p style="color:#718096; font-size:13px;">No hay solicitudes pendientes por revisar.</p>' : pendientes.map(e => `
+        <div style="border:2px solid #f6ad55; border-radius:10px; padding:12px; margin-bottom:10px; background:#fffaf0;">
+          <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+            <div>
+              <strong>${e.nombre_marca}</strong> · <span style="color:#c05621; font-weight:700;">PENDIENTE</span><br>
+              <small>Giro: ${e.giro || '-'} | Producto: ${e.tipo_producto || '-'}${e.tipo_producto_otro ? ' (' + e.tipo_producto_otro + ')' : ''}</small><br>
+              <small>Encargados: ${(e.encargados || []).join(', ') || '-'}</small>
+            </div>
+            <div style="display:flex; gap:6px;">
+              <button class="btn app-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}">Verificar y Aprobar</button>
+              <button class="btn btn-secondary rej-emp-btn" data-id="${e.id}">Rechazar</button>
+            </div>
+          </div>
+        </div>
+      `).join('')}
+    </section>
+
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Emprendedores Activos (${activos.length})</h3>
+      ${activos.length === 0 ? '<p style="color:#718096; font-size:13px;">Aún no hay emprendedores activos.</p>' : activos.map(e => `
         <div style="border:1px solid #e2e8f0; border-radius:10px; padding:12px; margin-bottom:10px; background:#fff;">
           <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
             <div>
-              <strong>${e.nombre_marca}</strong> · <em>${e.estado.toUpperCase()}</em><br>
-              <small>Giro: ${e.giro || '-'} | Producto: ${e.tipo_producto}${e.tipo_producto_otro ? ' (' + e.tipo_producto_otro + ')' : ''}</small><br>
-              <small>Encargados: ${(e.encargados || []).join(', ')}</small>
+              <strong>${e.nombre_marca}</strong> · <span style="color:#2f855a; font-weight:700;">ACTIVO</span><br>
+              <small>Renta: Día ${e.dia_pago_renta || '-'} | Corte: Día ${e.dia_corte || '-'} | Visita c/2 sem: ${e.dia_visita || '-'}</small><br>
+              <small>Encargados: ${(e.encargados || []).join(', ') || '-'}</small>
             </div>
-            ${e.estado === 'pendiente' ? `
-              <div style="display:flex; gap:6px;">
-                <button class="btn app-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}">Verificar y Aprobar</button>
-                <button class="btn btn-secondary rej-emp-btn" data-id="${e.id}">Rechazar</button>
-              </div>
-            ` : `
-              <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}">
-                Renta: ${e.renta_pagada_mes ? 'PAGADA ✅' : 'PENDIENTE ❌'}
-              </button>
-            `}
+            <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}">
+              Renta: ${e.renta_pagada_mes ? 'PAGADA ✅' : 'PENDIENTE ❌'}
+            </button>
           </div>
         </div>
-      `).join('') || '<p>No hay emprendedores registrados.</p>'}
+      `).join('')}
     </section>
+
+    ${rechazados.length > 0 ? `
+      <section class="card-panel">
+        <h3 style="margin-top:0;">Rechazados (${rechazados.length})</h3>
+        ${rechazados.map(e => `
+          <div style="border:1px solid #feb2b2; border-radius:10px; padding:10px; margin-bottom:8px; background:#fff5f5;">
+            <strong>${e.nombre_marca}</strong> — <small>Motivo: ${e.motivo_rechazo || 'Sin especificar'}</small>
+          </div>
+        `).join('')}
+      </section>
+    ` : ''}
   `;
 
   container.querySelectorAll('.app-emp-btn').forEach(btn => {
@@ -1012,12 +1044,13 @@ const renderRegistros = async (container) => {
       document.getElementById('cancelAE').onclick = () => modal.remove();
       document.getElementById('appEmpForm').onsubmit = async (e) => {
         e.preventDefault();
-        await supabase.from('emprendedores').update({
+        const { error } = await supabase.from('emprendedores').update({
           estado: 'activo',
           dia_pago_renta: parseInt(document.getElementById('aeRenta').value),
           dia_corte: parseInt(document.getElementById('aeCorte').value),
           dia_visita: document.getElementById('aeVisita').value
         }).eq('id', btn.dataset.id);
+        if (error) return alert('Error al aprobar: ' + error.message);
         modal.remove();
         renderShell();
       };

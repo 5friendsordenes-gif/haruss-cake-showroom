@@ -3,6 +3,40 @@ import { initInactivityTimeout, logout } from './modules/auth.js';
 import { exportToExcel } from './modules/exports.js';
 
 const app = document.getElementById('app');
+const VAPID_PUBLIC_KEY = 'BAjpiuJLauPHn0MY1cG4y4rWqcHHMrYrTE8e-Wa55DlogzQCwUROOaDnyByfnDCDrp_iJOBDwU-cqnsPAQSvSUk';
+
+const urlBase64ToUint8Array = (base64String) => {
+  const padding = '='.repeat((4 - base64String.length % 4) % 4);
+  const base64 = (base64String + padding).replace(/-/g, '+').replace(/_/g, '/');
+  const rawData = window.atob(base64);
+  return Uint8Array.from([...rawData].map((c) => c.charCodeAt(0)));
+};
+
+const registerPushNotifications = async () => {
+  if (!('serviceWorker' in navigator) || !('PushManager' in window)) {
+    return alert('Tu navegador no soporta notificaciones push en segundo plano.');
+  }
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') {
+    return alert('Debes permitir las notificaciones en tu celular o navegador.');
+  }
+  const reg = await navigator.serviceWorker.register('/sw.js');
+  await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.subscribe({
+    userVisibleOnly: true,
+    applicationServerKey: urlBase64ToUint8Array(VAPID_PUBLIC_KEY)
+  });
+  const json = sub.toJSON();
+  const { error } = await supabase.from('push_subscriptions').upsert({
+    usuario_id: state.user.id,
+    endpoint: json.endpoint,
+    p256dh: json.keys.p256dh,
+    auth: json.keys.auth
+  }, { onConflict: 'endpoint' });
+
+  if (error) return alert('Error guardando suscripción: ' + error.message);
+  showToast('Notificaciones activas', 'Ya te llegarán avisos aunque bloquees el celular.');
+};
 
 // ==========================================
 // UTILIDADES GENERALES Y TOAST EN VIVO

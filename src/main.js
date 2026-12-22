@@ -817,6 +817,7 @@ const renderShell = async () => {
         <button id="themeToggleBtn" class="theme-switch" type="button" title="Cambiar tema Sol/Luna">
           <span class="theme-switch-knob">${isDark ? '🌙' : '☀️'}</span>
         </button>
+        <button id="enablePushBtn" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;">🔔 Avisos</button>
         <button id="installAppBtn" class="btn" style="padding:6px 10px; font-size:12px;">Descargar App</button>
         <button id="logoutBtn" class="btn btn-secondary" style="padding:6px 10px; font-size:12px;">Salir</button>
       </div>
@@ -846,6 +847,7 @@ const renderShell = async () => {
 
   document.getElementById('themeToggleBtn').onclick = toggleTheme;
   document.getElementById('installAppBtn').onclick = handleInstallAppClick;
+  document.getElementById('enablePushBtn').onclick = registerPushNotifications;
   document.getElementById('logoutBtn').onclick = () => { stopRealtime(); logout(); };
   document.getElementById('drawerTermsBtn').onclick = () => openTermsModal(false);
   document.getElementById('footerTermsLink').onclick = (e) => { e.preventDefault(); openTermsModal(false); };

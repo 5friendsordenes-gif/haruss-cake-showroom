@@ -512,18 +512,25 @@ const renderMensajes = async (container) => {
 // 6. MÓDULO: MAPA DE RACKS (PLANTA + FRONTAL 5 NIVELES)
 // ==========================================
 const renderMapa = async (container) => {
-  const [{ data: cfg }, { data: slots }, { data: emps }] = await Promise.all([
-    supabase.from('config_showroom').select('*').eq('id', 1).single(),
+  const [{ data: cfg, error: cfgErr }, { data: slots, error: slotsErr }, { data: emps, error: empsErr }] = await Promise.all([
+    supabase.from('config_showroom').select('*').eq('id', 1).maybeSingle(),
     supabase.from('racks_espacios').select('*'),
-    supabase.from('emprendedores').select('id, nombre_marca, logo_url').eq('estado', 'activo').order('nombre_marca')
+    supabase.from('emprendedores').select('id, nombre_marca, logo_url, estado').order('nombre_marca')
   ]);
 
-  const leftCount = cfg?.racks_izquierda || 0;
-  const rightCount = cfg?.racks_derecha || 0;
-  const empMap = Object.fromEntries((emps || []).map(e => [e.id, e]));
+  if (cfgErr || slotsErr || empsErr) {
+    console.error('Error cargando mapa:', { cfgErr, slotsErr, empsErr });
+  }
+
+  const activeEmps = (emps || []).filter(e => (e.estado || '').toLowerCase() === 'activo');
+  const leftCount = Number(cfg?.racks_izquierda ?? 0);
+  const rightCount = Number(cfg?.racks_derecha ?? 0);
+  const empMap = Object.fromEntries(activeEmps.map(e => [e.id, e]));
 
   const buildRackMini = (lado, num) => {
-    const occupied = (slots || []).filter(s => s.lado === lado && s.numero_rack === num && s.emprendedor_id).length;
+    const occupied = (slots || []).filter(
+      s => s.lado === lado && Number(s.numero_rack) === num && s.emprendedor_id
+    ).length;
     const cls = occupied === 5 ? 'full' : occupied > 0 ? 'partial' : '';
     const statusTxt = occupied === 5 ? 'LLENO (5/5)' : `${5 - occupied} libres`;
     return `<div class="rack-mini ${cls}" data-lado="${lado}" data-num="${num}">Rack ${num}<br><small>${statusTxt}</small></div>`;
@@ -545,10 +552,10 @@ const renderMapa = async (container) => {
         <div class="floor-label">MOSTRADOR</div>
         <div class="floor-middle">
           <div class="rack-col">
-            ${Array.from({ length: leftCount }, (_, i) => buildRackMini('izquierda', i + 1)).join('')}
+            ${leftCount > 0 ? Array.from({ length: leftCount }, (_, i) => buildRackMini('izquierda', i + 1)).join('') : '<small style="color:#718096;">Sin racks izq.</small>'}
           </div>
           <div class="rack-col">
-            ${Array.from({ length: rightCount }, (_, i) => buildRackMini('derecha', i + 1)).join('')}
+            ${rightCount > 0 ? Array.from({ length: rightCount }, (_, i) => buildRackMini('derecha', i + 1)).join('') : '<small style="color:#718096;">Sin racks der.</small>'}
           </div>
         </div>
         <div class="floor-label">ENTRADA</div>
@@ -559,26 +566,47 @@ const renderMapa = async (container) => {
   if (isAdmin()) {
     document.getElementById('cfgRacksForm').onsubmit = async (e) => {
       e.preventDefault();
-      await supabase.from('config_showroom').upsert({
-        id: 1,
-        racks_izquierda: parseInt(document.getElementById('numLeft').value),
-        racks_derecha: parseInt(document.getElementById('numRight').value)
-      });
-      renderMapa(container);
+      const racks_izquierda = Math.max(0, parseInt(document.getElementById('numLeft').value, 10) || 0);
+      const racks_derecha = Math.max(0, parseInt(document.getElementById('numRight').value, 10) || 0);
+
+      const { error } = await supabase
+        .from('config_showroom')
+        .upsert({ id: 1, racks_izquierda, racks_derecha, actualizado_el: new Date().toISOString() }, { onConflict: 'id' });
+
+      if (error) return alert('Error al actualizar racks: ' + error.message);
+      await renderMapa(container);
     };
   }
 
   container.querySelectorAll('.rack-mini').forEach(el => {
-    el.onclick = () => openRackFrontModal(el.dataset.lado, parseInt(el.dataset.num), slots || [], emps || [], empMap, container);
+    el.onclick = () => openRackFrontModal(
+      el.dataset.lado,
+      parseInt(el.dataset.num, 10),
+      activeEmps,
+      empMap,
+      container
+    );
   });
 };
 
-const openRackFrontModal = (lado, num, slots, emps, empMap, parentContainer) => {
+const openRackFrontModal = async (lado, num, emps, empMap, parentContainer) => {
+  const { data: freshSlots, error: loadErr } = await supabase
+    .from('racks_espacios')
+    .select('*')
+    .eq('lado', lado)
+    .eq('numero_rack', num);
+
+  if (loadErr) {
+    alert('Error al cargar espacios del rack: ' + loadErr.message);
+    return;
+  }
+
+  const slots = freshSlots || [];
   const modal = document.createElement('div');
   modal.className = 'modal-bg';
 
   const levelHtml = [1, 2, 3, 4, 5].map(nivel => {
-    const slot = slots.find(s => s.lado === lado && s.numero_rack === num && s.nivel === nivel);
+    const slot = slots.find(s => Number(s.nivel) === nivel);
     const emp = slot?.emprendedor_id ? empMap[slot.emprendedor_id] : null;
     return `
       <div class="rack-level-box">
@@ -612,17 +640,41 @@ const openRackFrontModal = (lado, num, slots, emps, empMap, parentContainer) => 
 
   if (isAdmin()) {
     document.getElementById('saveRackBtn').onclick = async () => {
-      const inputs = modal.querySelectorAll('.rack-assign-input');
+      const inputs = Array.from(modal.querySelectorAll('.rack-assign-input'));
+      const rows = [];
+      const unmatched = [];
+
       for (const inp of inputs) {
-        const nivel = parseInt(inp.dataset.nivel);
+        const nivel = parseInt(inp.dataset.nivel, 10);
         const val = inp.value.trim();
-        const found = emps.find(e => e.nombre_marca.toLowerCase() === val.toLowerCase());
-        await supabase.from('racks_espacios').upsert({
-          lado, numero_rack: num, nivel, emprendedor_id: found ? found.id : null
-        }, { onConflict: 'lado,numero_rack,nivel' });
+        if (!val) {
+          rows.push({ lado, numero_rack: num, nivel, emprendedor_id: null });
+          continue;
+        }
+        const found = emps.find(e => e.nombre_marca.trim().toLowerCase() === val.toLowerCase());
+        if (!found) {
+          unmatched.push(`Espacio ${nivel}: "${val}"`);
+          continue;
+        }
+        rows.push({ lado, numero_rack: num, nivel, emprendedor_id: found.id });
       }
+
+      if (unmatched.length > 0) {
+        alert('Estas marcas no coinciden con emprendedores activos (elige una de la lista):\n' + unmatched.join('\n'));
+        return;
+      }
+
+      const { error } = await supabase
+        .from('racks_espacios')
+        .upsert(rows, { onConflict: 'lado,numero_rack,nivel' });
+
+      if (error) {
+        alert('Error al guardar espacios: ' + error.message);
+        return;
+      }
+
       modal.remove();
-      renderMapa(parentContainer);
+      await renderMapa(parentContainer);
     };
   }
 };

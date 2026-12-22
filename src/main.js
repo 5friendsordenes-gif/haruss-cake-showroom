@@ -394,19 +394,29 @@ const renderMuro = async (container) => {
     </section>
   `;
 
-  if (isAdmin()) {
+ if (isAdmin()) {
     document.getElementById('muroForm').onsubmit = async (e) => {
       e.preventDefault();
-      await supabase.from('muro_anuncios').insert({
+      const tituloEl = document.getElementById('muroTitulo');
+      const msgEl = document.getElementById('muroMsg');
+
+      const { error } = await supabase.from('muro_anuncios').insert({
         autor_id: state.user.id,
         autor_nombre: myName,
-        titulo: document.getElementById('muroTitulo').value.trim(),
-        mensaje: document.getElementById('muroMsg').value.trim()
+        titulo: tituloEl.value.trim(),
+        mensaje: msgEl.value.trim()
       });
-      renderShell();
+
+      if (error) {
+        alert('Error al publicar el anuncio: ' + error.message);
+        return;
+      }
+
+      tituloEl.value = '';
+      msgEl.value = '';
+      await renderMuro(container);
     };
   }
-
   container.querySelectorAll('.react-btn').forEach(btn => {
     btn.onclick = async () => {
       const anuncio_id = btn.dataset.id;

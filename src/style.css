@@ -377,3 +377,58 @@ input::placeholder, textarea::placeholder {
   align-items: center;
   gap: 8px;
 }
+/* Cuenta regresiva de eventos en el muro */
+.event-countdown-box {
+  background: linear-gradient(135deg, #fff5f7 0%, #edf2ff 100%);
+  border: 1px solid #fed7e2;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 10px 0;
+  text-align: center;
+}
+.countdown-grid {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+.cd-unit {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 6px 10px;
+  min-width: 54px;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.cd-num {
+  display: block;
+  font-size: 18px;
+  font-weight: 800;
+  color: #2d3748;
+  line-height: 1.1;
+}
+.cd-lbl {
+  font-size: 10px;
+  color: #718096;
+  text-transform: uppercase;
+  font-weight: 600;
+}
+.event-badge-live {
+  display: inline-block;
+  background: #c6f6d5;
+  color: #22543d;
+  font-weight: 700;
+  font-size: 12px;
+  padding: 4px 12px;
+  border-radius: 999px;
+}
+.excluidos-tag {
+  display: inline-block;
+  background: #edf2f7;
+  color: #4a5568;
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 6px;
+  margin-top: 4px;
+}

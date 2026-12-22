@@ -942,7 +942,7 @@ const renderVentas = async (container) => {
 };
 
 // ==========================================
-// 9. MÓDULO ADMIN: APROBACIÓN DE REGISTROS Y RENTAS
+// 9. MÓDULO ADMIN: APROBACIÓN, RENTAS Y ELIMINACIÓN
 // ==========================================
 const renderRegistros = async (container) => {
   const { data: emps } = await supabase
@@ -966,9 +966,10 @@ const renderRegistros = async (container) => {
               <small>Giro: ${e.giro || '-'} | Producto: ${e.tipo_producto || '-'}${e.tipo_producto_otro ? ' (' + e.tipo_producto_otro + ')' : ''}</small><br>
               <small>Encargados: ${(e.encargados || []).join(', ') || '-'}</small>
             </div>
-            <div style="display:flex; gap:6px;">
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
               <button class="btn app-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}">Verificar y Aprobar</button>
               <button class="btn btn-secondary rej-emp-btn" data-id="${e.id}">Rechazar</button>
+              <button class="btn del-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" style="background:#e53e3e; color:#fff;">Eliminar</button>
             </div>
           </div>
         </div>
@@ -985,9 +986,12 @@ const renderRegistros = async (container) => {
               <small>Renta: Día ${e.dia_pago_renta || '-'} | Corte: Día ${e.dia_corte || '-'} | Visita c/2 sem: ${e.dia_visita || '-'}</small><br>
               <small>Encargados: ${(e.encargados || []).join(', ') || '-'}</small>
             </div>
-            <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}">
-              Renta: ${e.renta_pagada_mes ? 'PAGADA ✅' : 'PENDIENTE ❌'}
-            </button>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              <button class="btn btn-secondary tog-renta-btn" data-id="${e.id}" data-pagada="${e.renta_pagada_mes}">
+                Renta: ${e.renta_pagada_mes ? 'PAGADA ✅' : 'PENDIENTE ❌'}
+              </button>
+              <button class="btn del-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" style="background:#e53e3e; color:#fff;">Eliminar</button>
+            </div>
           </div>
         </div>
       `).join('')}
@@ -997,14 +1001,18 @@ const renderRegistros = async (container) => {
       <section class="card-panel">
         <h3 style="margin-top:0;">Rechazados (${rechazados.length})</h3>
         ${rechazados.map(e => `
-          <div style="border:1px solid #feb2b2; border-radius:10px; padding:10px; margin-bottom:8px; background:#fff5f5;">
-            <strong>${e.nombre_marca}</strong> — <small>Motivo: ${e.motivo_rechazo || 'Sin especificar'}</small>
+          <div style="border:1px solid #feb2b2; border-radius:10px; padding:10px; margin-bottom:8px; background:#fff5f5; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <strong>${e.nombre_marca}</strong> — <small>Motivo: ${e.motivo_rechazo || 'Sin especificar'}</small>
+            </div>
+            <button class="btn del-emp-btn" data-id="${e.id}" data-marca="${e.nombre_marca}" style="background:#e53e3e; color:#fff;">Eliminar</button>
           </div>
         `).join('')}
       </section>
     ` : ''}
   `;
 
+  // Aprobar emprendimiento
   container.querySelectorAll('.app-emp-btn').forEach(btn => {
     btn.onclick = () => {
       const modal = document.createElement('div');
@@ -1057,6 +1065,7 @@ const renderRegistros = async (container) => {
     };
   });
 
+  // Rechazar emprendimiento
   container.querySelectorAll('.rej-emp-btn').forEach(btn => {
     btn.onclick = async () => {
       const motivo = prompt('Motivo de rechazo:') || 'Sin especificar';
@@ -1065,11 +1074,30 @@ const renderRegistros = async (container) => {
     };
   });
 
+  // Cambiar estado de renta
   container.querySelectorAll('.tog-renta-btn').forEach(btn => {
     btn.onclick = async () => {
       const current = btn.dataset.pagada === 'true';
       await supabase.from('emprendedores').update({ renta_pagada_mes: !current }).eq('id', btn.dataset.id);
       renderRegistros(container);
+    };
+  });
+
+  // Eliminar emprendimiento
+  container.querySelectorAll('.del-emp-btn').forEach(btn => {
+    btn.onclick = async () => {
+      const marca = btn.dataset.marca;
+      const confirmado = confirm(`¿Seguro que deseas eliminar a "${marca}"?\n\nSe borrará su perfil, sus productos/stock y se liberarán sus espacios en los racks.`);
+      if (!confirmado) return;
+
+      const { error } = await supabase.from('emprendedores').delete().eq('id', btn.dataset.id);
+      if (error) {
+        alert('Error al eliminar emprendimiento: ' + error.message);
+        return;
+      }
+
+      alert(`"${marca}" fue eliminado correctamente.`);
+      renderShell();
     };
   });
 };

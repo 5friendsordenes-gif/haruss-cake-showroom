@@ -4,6 +4,14 @@ import { exportToExcel } from './modules/exports.js';
 
 const app = document.getElementById('app');
 
+const renderBaguetteFooter = () => `
+  <div style="margin-top:14px; text-align:center;">
+    <a href="https://five-friends-web.vercel.app/" target="_blank" rel="noopener noreferrer" class="baguette-btn">
+      🥖 Powered by Five Friends
+    </a>
+  </div>
+`;
+
 let deferredInstallPrompt = null;
 let countdownTimerId = null;
 
@@ -207,6 +215,7 @@ let state = {
   pendingMoves: 0,
   pendingCortes: 0,
   pendingRentChanges: 0,
+  pendingPassReqs: 0,
   selectedChatUser: null
 };
 
@@ -262,7 +271,7 @@ const uploadContratoFile = async (empId, file) => {
 };
 
 // ==========================================
-// 1. LOGIN Y REGISTRO (CON TÉRMINOS)
+// 1. LOGIN, OLVIDÉ MI CONTRASEÑA Y REGISTRO
 // ==========================================
 const renderLogin = () => {
   clearCountdownTimer();
@@ -292,10 +301,18 @@ const renderLogin = () => {
         <button type="submit" class="btn" style="width:100%;">Iniciar Sesión</button>
       </form>
 
+      <div style="text-align:center; margin-top:10px;">
+        <button type="button" id="forgotPassBtn" style="background:none; border:none; color:var(--accent); font-size:12px; font-weight:700; cursor:pointer; text-decoration:underline;">
+          ¿Olvidaste tu contraseña?
+        </button>
+      </div>
+
       <div style="text-align:center; margin-top:14px; border-top:1px solid var(--border-color); padding-top:12px;">
         <button id="openRegisterBtn" class="btn btn-secondary" style="width:100%; margin-bottom:8px;">Registrar Emprendimiento</button>
         <button id="loginInstallBtn" class="btn" style="width:100%;">Descargar App</button>
       </div>
+
+      ${renderBaguetteFooter()}
     </div>
   `;
 
@@ -309,6 +326,70 @@ const renderLogin = () => {
     if (error) alert('Credenciales inválidas: ' + error.message);
     else initApp();
   };
+
+  document.getElementById('forgotPassBtn').onclick = () => {
+    const modal = document.createElement('div');
+    modal.className = 'modal-bg';
+    modal.innerHTML = `
+      <div class="modal-card" style="max-width:420px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+          <h3 style="margin:0;">Recuperar contraseña</h3>
+          <button id="closeForgotBtn" class="btn btn-secondary" style="padding:4px 10px;">X</button>
+        </div>
+        <p style="font-size:13px; color:var(--text-muted);">
+          Ingresa tu teléfono (10 dígitos) o correo. Le llegará una solicitud a <strong>Betty</strong> en su panel de <em>Contraseñas y Privacidad</em> para que te comparta tu clave y puedas entrar a cambiarla en tu Perfil.
+        </p>
+        <form id="forgotForm">
+          <div class="form-group">
+            <input type="text" id="forgotUser" class="form-input" placeholder="Teléfono (10 dígitos) o correo" required />
+          </div>
+          <button type="submit" class="btn" style="width:100%;">Enviar solicitud a Betty</button>
+        </form>
+      </div>
+    `;
+    document.body.appendChild(modal);
+    document.getElementById('closeForgotBtn').onclick = () => modal.remove();
+
+    document.getElementById('forgotForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const raw = document.getElementById('forgotUser').value.trim();
+      const email = toAuthEmail(raw);
+
+      const { data: staff } = await supabase.from('perfiles_harus').select('*').eq('correo', email).maybeSingle();
+      if (staff?.rol === 'duena') {
+        alert('La cuenta de Betty (Dueña) solo se puede restablecer directamente desde Supabase.');
+        modal.remove();
+        return;
+      }
+
+      const digits = raw.replace(/\D/g, '');
+      const { data: emp } = await supabase
+        .from('emprendedores')
+        .select('*')
+        .or(`telefono_login.eq.${digits},id.eq.${staff?.id || '00000000-0000-0000-0000-000000000000'}`)
+        .maybeSingle();
+
+      const target = staff || emp;
+      if (!target) {
+        alert('No encontramos una cuenta con ese teléfono o correo.');
+        return;
+      }
+
+      const { error } = await supabase.from('solicitudes_password').insert({
+        usuario_id: target.id,
+        correo_o_telefono: staff ? staff.correo : (emp.telefono_login || raw),
+        nombre_mostrar: staff ? staff.nombre : emp.nombre_marca,
+        rol: staff ? staff.rol : 'emprendedor',
+        clave_actual: target.clave_respaldo || '(Aún no registrada — cambiar desde Supabase o Perfil)',
+        estado: 'pendiente'
+      });
+
+      if (error) return alert('Error al enviar solicitud: ' + error.message);
+      alert('Solicitud enviada. Betty revisará tu petición en "Contraseñas y Privacidad" y te compartirá tu clave.');
+      modal.remove();
+    };
+  };
+
   document.getElementById('openRegisterBtn').onclick = renderRegisterModal;
   document.getElementById('loginInstallBtn').onclick = handleInstallAppClick;
 };
@@ -398,6 +479,7 @@ const renderRegisterModal = () => {
       tipo_producto: tipo,
       tipo_producto_otro: tipo === 'otro' ? tipoOtro : null,
       estado: 'pendiente',
+      clave_respaldo: pass,
       terminos_aceptados_el: new Date().toISOString()
     });
     if (dbErr) return alert('Error al guardar perfil: ' + dbErr.message);
@@ -437,7 +519,14 @@ const refreshNotifications = async () => {
     state.pendingMoves = 0;
   }
 
-  state.notifCount = state.unreadMsgs + state.pendingApps + state.pendingMoves + state.pendingCortes + state.pendingRentChanges;
+  if (state.role === 'duena') {
+    const { count: pPass } = await supabase.from('solicitudes_password').select('*', { count: 'exact', head: true }).eq('estado', 'pendiente');
+    state.pendingPassReqs = pPass || 0;
+  } else {
+    state.pendingPassReqs = 0;
+  }
+
+  state.notifCount = state.unreadMsgs + state.pendingApps + state.pendingMoves + state.pendingCortes + state.pendingRentChanges + state.pendingPassReqs;
 };
 
 const renderShell = async () => {
@@ -468,9 +557,11 @@ const renderShell = async () => {
     { id: 'mensajes', label: 'Mensajes', badge: state.unreadMsgs },
     { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
     { id: 'stock', label: 'Stock e Inventario', badge: isAdmin() ? state.pendingMoves : 0 },
-    { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes }
+    { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes },
+    { id: 'perfil', label: 'Perfil / Contraseña', badge: 0 }
   ];
   if (isAdmin()) menuItems.push({ id: 'registros', label: 'Emprendedores / Rentas', badge: state.pendingApps + state.pendingRentChanges });
+  if (state.role === 'duena') menuItems.push({ id: 'privacidad', label: 'Contraseñas y Privacidad', badge: state.pendingPassReqs });
 
   app.innerHTML = `
     <header class="top-bar">
@@ -508,8 +599,9 @@ const renderShell = async () => {
     </nav>
 
     <main id="tabContent" style="padding:16px; max-width:980px; margin:0 auto;"></main>
-    <footer style="text-align:center; padding:16px; font-size:12px; color:var(--text-muted);">
+    <footer style="text-align:center; padding:18px 16px; font-size:12px; color:var(--text-muted);">
       <a href="#" id="footerTermsLink" style="color:var(--accent); font-weight:600;">Términos y Condiciones</a> · Haruss Cake Showroom
+      ${renderBaguetteFooter()}
     </footer>
   `;
 
@@ -530,7 +622,6 @@ const renderShell = async () => {
     btn.onclick = () => { state.activeTab = btn.dataset.tab; closeDrawer(); renderShell(); };
   });
 
-  // Obligar aceptación de Términos si es emprendedor existente sin fecha registrada
   if (state.role === 'emprendedor' && !state.profile.terminos_aceptados_el) {
     openTermsModal(true, async () => {
       const now = new Date().toISOString();
@@ -547,7 +638,9 @@ const renderShell = async () => {
   else if (state.activeTab === 'mapa') await renderMapa(container);
   else if (state.activeTab === 'stock') await renderStock(container);
   else if (state.activeTab === 'ventas') await renderVentas(container);
+  else if (state.activeTab === 'perfil') await renderPerfil(container);
   else if (state.activeTab === 'registros' && isAdmin()) await renderRegistros(container);
+  else if (state.activeTab === 'privacidad' && state.role === 'duena') await renderPrivacidad(container);
 };
 
 // ==========================================
@@ -726,7 +819,7 @@ const renderInicio = async (container) => {
 };
 
 // ==========================================
-// 4. MURO COMUNITARIO (HORNO PARA PAN CON PERILLAS GIRATORIAS)
+// 4. MURO COMUNITARIO (HORNO PARA PAN)
 // ==========================================
 const renderMuro = async (container) => {
   clearCountdownTimer();
@@ -1035,7 +1128,7 @@ const renderStock = async (container) => {
 };
 
 // ==========================================
-// 8. VENTAS Y CORTES (TICKETS + DOBLE CONFIRMACIÓN)
+// 8. VENTAS Y CORTES
 // ==========================================
 const renderVentas = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
@@ -1144,7 +1237,55 @@ const renderVentas = async (container) => {
 };
 
 // ==========================================
-// 9. ADMIN: EMPRENDEDORES, RENTAS, CONTRATOS Y RETRASOS
+// 9. PERFIL Y CAMBIO DE CONTRASEÑA (TODOS)
+// ==========================================
+const renderPerfil = async (container) => {
+  const nombre = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
+  container.innerHTML = `
+    <section class="card-panel" style="max-width:520px; margin:0 auto;">
+      <h3 style="margin-top:0;">Mi Perfil</h3>
+      <p style="font-size:13px; color:var(--text-muted);">
+        Usuario: <strong>${nombre}</strong> · Rol: <strong>${state.role.toUpperCase()}</strong>
+      </p>
+      <hr style="border:none; border-top:1px solid var(--border-color); margin:14px 0;" />
+      <h4 style="margin-top:0;">Cambiar mi contraseña</h4>
+      <form id="changePassForm" autocomplete="off">
+        <div class="form-group">
+          <label style="font-size:12px; font-weight:600;">Nueva contraseña (mínimo 6 caracteres)</label>
+          <input type="password" id="newPass1" class="form-input" minlength="6" required />
+        </div>
+        <div class="form-group">
+          <label style="font-size:12px; font-weight:600;">Confirmar nueva contraseña</label>
+          <input type="password" id="newPass2" class="form-input" minlength="6" required />
+        </div>
+        <button type="submit" class="btn" style="width:100%;">Guardar nueva contraseña</button>
+      </form>
+    </section>
+  `;
+
+  document.getElementById('changePassForm').onsubmit = async (e) => {
+    e.preventDefault();
+    const p1 = document.getElementById('newPass1').value;
+    const p2 = document.getElementById('newPass2').value;
+    if (p1 !== p2) return alert('Las contraseñas no coinciden.');
+
+    const { error } = await supabase.auth.updateUser({ password: p1 });
+    if (error) return alert('Error al actualizar contraseña: ' + error.message);
+
+    if (state.role === 'emprendedor') {
+      await supabase.from('emprendedores').update({ clave_respaldo: p1 }).eq('id', state.user.id);
+    } else if (state.role !== 'duena') {
+      await supabase.from('perfiles_harus').update({ clave_respaldo: p1 }).eq('id', state.user.id);
+    }
+
+    alert('Contraseña actualizada correctamente.');
+    document.getElementById('newPass1').value = '';
+    document.getElementById('newPass2').value = '';
+  };
+};
+
+// ==========================================
+// 10. ADMIN: EMPRENDEDORES, RENTAS Y CONTRATOS
 // ==========================================
 const renderRegistros = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('*').order('creado_el', { ascending: false });
@@ -1190,7 +1331,6 @@ const renderRegistros = async (container) => {
     </section>
   `;
 
-  // Aprobar nuevo + subir contrato
   container.querySelectorAll('.app-emp-btn').forEach(btn => {
     btn.onclick = () => {
       const modal = document.createElement('div');
@@ -1229,7 +1369,6 @@ const renderRegistros = async (container) => {
     };
   });
 
-  // Solicitar cambio de renta con doble aprobación y nuevo contrato
   container.querySelectorAll('.chg-renta-btn').forEach(btn => {
     btn.onclick = () => {
       const modal = document.createElement('div');
@@ -1269,7 +1408,6 @@ const renderRegistros = async (container) => {
     };
   });
 
-  // Marcar renta pagada / no pagada registrando días de retraso
   container.querySelectorAll('.tog-renta-btn').forEach(btn => {
     btn.onclick = async () => {
       const current = btn.dataset.pagada === 'true';
@@ -1297,7 +1435,52 @@ const renderRegistros = async (container) => {
 };
 
 // ==========================================
-// 10. ARRANQUE
+// 11. CONTRASEÑAS Y PRIVACIDAD (SOLO BETTY / DUEÑA)
+// ==========================================
+const renderPrivacidad = async (container) => {
+  const { data: reqs, error } = await supabase
+    .from('solicitudes_password')
+    .select('*')
+    .order('creado_el', { ascending: false });
+
+  if (error) console.error('Error cargando solicitudes:', error);
+
+  const list = reqs || [];
+  container.innerHTML = `
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Contraseñas y Privacidad (Solo Betty)</h3>
+      <p style="font-size:13px; color:var(--text-muted);">
+        Aquí llegan las solicitudes de emprendedores y administradores que olvidaron su contraseña. Una vez que se la compartas, diles que entren a su <strong>Perfil</strong> para cambiarla.
+      </p>
+      ${list.length === 0 ? '<p style="color:var(--text-muted);">No hay solicitudes de recuperación.</p>' : list.map(r => `
+        <div class="receipt-row" style="border-left-color:${r.estado === 'pendiente' ? '#f6ad55' : '#2f855a'};">
+          <div>
+            <strong>${r.nombre_mostrar || 'Usuario'}</strong> (${r.rol})<br>
+            <small style="color:var(--text-muted);">Usuario/Tel: <strong>${r.correo_o_telefono}</strong> · ${fmtDate(r.creado_el)}</small><br>
+            <small>Clave registrada: <strong style="color:var(--accent);">${r.clave_actual || 'No registrada'}</strong></small><br>
+            <small style="font-weight:700; color:${r.estado === 'pendiente' ? '#c05621' : '#2f855a'};">${r.estado.toUpperCase()}</small>
+          </div>
+          ${r.estado === 'pendiente' ? `
+            <button class="btn mark-pass-done-btn" data-id="${r.id}" style="padding:5px 12px;">Marcar entregada</button>
+          ` : ''}
+        </div>
+      `).join('')}
+    </section>
+  `;
+
+  container.querySelectorAll('.mark-pass-done-btn').forEach(btn => {
+    btn.onclick = async () => {
+      await supabase
+        .from('solicitudes_password')
+        .update({ estado: 'entregada', resuelto_el: new Date().toISOString() })
+        .eq('id', btn.dataset.id);
+      renderShell();
+    };
+  });
+};
+
+// ==========================================
+// 12. ARRANQUE
 // ==========================================
 const initApp = async () => {
   const { data: { session } } = await supabase.auth.getSession();

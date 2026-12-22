@@ -5,6 +5,7 @@ import { exportToExcel } from './modules/exports.js';
 const app = document.getElementById('app');
 
 let deferredInstallPrompt = null;
+let countdownTimerId = null;
 
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
@@ -38,6 +39,104 @@ const handleInstallAppClick = async () => {
   document.getElementById('closeInstallModal').onclick = () => modal.remove();
 };
 
+// ==========================================
+// MODAL DE DOBLE CONFIRMACIÓN PERSONALIZADO
+// ==========================================
+const showDoubleConfirm = ({ title, message, warning, confirmLabel = 'Sí, eliminar definitivamente', onConfirm }) => {
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
+  let step = 1;
+
+  const renderStep = () => {
+    if (step === 1) {
+      modal.innerHTML = `
+        <div class="modal-card" style="max-width:420px;">
+          <h3 style="margin-top:0; color:#c53030;">${title}</h3>
+          <p style="font-size:14px; color:#2d3748; margin:8px 0;">${message}</p>
+          ${warning ? `<div style="background:#fff5f5; border:1px solid #feb2b2; border-radius:8px; padding:10px; font-size:13px; color:#9b2c2c; margin:10px 0;">${warning}</div>` : ''}
+          <div style="display:flex; gap:8px; margin-top:14px;">
+            <button id="dcNextBtn" class="btn" style="flex:1; background:#e53e3e; color:#fff;">Continuar</button>
+            <button id="dcCancelBtn" class="btn btn-secondary" style="flex:1;">Cancelar</button>
+          </div>
+        </div>
+      `;
+      modal.querySelector('#dcCancelBtn').onclick = () => modal.remove();
+      modal.querySelector('#dcNextBtn').onclick = () => {
+        step = 2;
+        renderStep();
+      };
+    } else {
+      modal.innerHTML = `
+        <div class="modal-card" style="max-width:420px; border:2px solid #e53e3e;">
+          <h3 style="margin-top:0; color:#9b2c2c;">Segunda confirmación requerida</h3>
+          <p style="font-size:14px; color:#2d3748; margin:8px 0;">Esta acción <strong>no se puede deshacer</strong>.</p>
+          <p style="font-size:13px; color:#4a5568; margin:6px 0;">${message}</p>
+          <div style="display:flex; gap:8px; margin-top:14px;">
+            <button id="dcConfirmBtn" class="btn" style="flex:1; background:#c53030; color:#fff;">${confirmLabel}</button>
+            <button id="dcCancelBtn" class="btn btn-secondary">Cancelar</button>
+          </div>
+        </div>
+      `;
+      modal.querySelector('#dcCancelBtn').onclick = () => modal.remove();
+      modal.querySelector('#dcConfirmBtn').onclick = async () => {
+        const btn = modal.querySelector('#dcConfirmBtn');
+        btn.disabled = true;
+        btn.textContent = 'Eliminando...';
+        try {
+          await onConfirm();
+        } finally {
+          modal.remove();
+        }
+      };
+    }
+  };
+
+  document.body.appendChild(modal);
+  renderStep();
+};
+
+const clearCountdownTimer = () => {
+  if (countdownTimerId) {
+    clearInterval(countdownTimerId);
+    countdownTimerId = null;
+  }
+};
+
+const startEventCountdowns = () => {
+  clearCountdownTimer();
+  const updateAll = () => {
+    const els = document.querySelectorAll('[data-event-target]');
+    if (els.length === 0) {
+      clearCountdownTimer();
+      return;
+    }
+    const now = Date.now();
+    els.forEach(el => {
+      const target = new Date(el.dataset.eventTarget).getTime();
+      if (Number.isNaN(target)) return;
+      const diff = target - now;
+      if (diff <= 0) {
+        el.innerHTML = `<span class="event-badge-live">¡Evento en curso!</span>`;
+        return;
+      }
+      const d = Math.floor(diff / 86400000);
+      const h = Math.floor((diff % 86400000) / 3600000);
+      const m = Math.floor((diff % 3600000) / 60000);
+      const s = Math.floor((diff % 60000) / 1000);
+      el.innerHTML = `
+        <div class="countdown-grid">
+          <div class="cd-unit"><span class="cd-num">${String(d).padStart(2, '0')}</span><span class="cd-lbl">Días</span></div>
+          <div class="cd-unit"><span class="cd-num">${String(h).padStart(2, '0')}</span><span class="cd-lbl">Horas</span></div>
+          <div class="cd-unit"><span class="cd-num">${String(m).padStart(2, '0')}</span><span class="cd-lbl">Min</span></div>
+          <div class="cd-unit"><span class="cd-num">${String(s).padStart(2, '0')}</span><span class="cd-lbl">Seg</span></div>
+        </div>
+      `;
+    });
+  };
+  updateAll();
+  countdownTimerId = setInterval(updateAll, 1000);
+};
+
 let state = {
   user: null,
   role: null, // 'duena' | 'admin' | 'empleado' | 'emprendedor'
@@ -54,7 +153,6 @@ let state = {
 const isStaff = () => ['duena', 'admin', 'empleado'].includes(state.role);
 const isAdmin = () => ['duena', 'admin'].includes(state.role);
 
-// Convertir teléfono (10 dígitos) o correo institucional a email interno de Supabase Auth
 const toAuthEmail = (input) => {
   const clean = input.trim().toLowerCase();
   if (clean.includes('@')) return clean;
@@ -64,11 +162,18 @@ const toAuthEmail = (input) => {
 
 const fmtMoney = (n) => `$${Number(n || 0).toFixed(2)}`;
 const fmtDate = (iso) => iso ? new Date(iso).toLocaleString('es-MX', { dateStyle: 'short', timeStyle: 'short' }) : '-';
+const fmtOnlyDate = (dateStr) => {
+  if (!dateStr) return '-';
+  const parts = String(dateStr).slice(0, 10).split('-');
+  if (parts.length !== 3) return dateStr;
+  return `${parts[2]}/${parts[1]}/${parts[0]}`;
+};
 
 // ==========================================
 // 1. PANTALLA DE ACCESO Y REGISTRO
 // ==========================================
 const renderLogin = () => {
+  clearCountdownTimer();
   app.innerHTML = `
     <div class="auth-card" style="max-width: 420px; margin: 40px auto;">
       <h2 style="text-align:center; margin-bottom: 6px;">Haruss Cake</h2>
@@ -260,9 +365,13 @@ const refreshNotifications = async () => {
       .from('movimientos_stock')
       .select('*', { count: 'exact', head: true })
       .eq('estado', 'pendiente');
+    const { count: pCortes } = await supabase
+      .from('cortes_showroom')
+      .select('*', { count: 'exact', head: true })
+      .eq('estado', 'pendiente_emprendedor');
     state.pendingApps = pApps || 0;
     state.pendingMoves = pMoves || 0;
-    state.pendingCortes = 0;
+    state.pendingCortes = pCortes || 0;
   } else if (state.role === 'emprendedor') {
     const { count: pCortes } = await supabase
       .from('cortes_showroom')
@@ -281,6 +390,7 @@ const refreshNotifications = async () => {
 // 3. SHELL PRINCIPAL CON MENÚ DESPLEGABLE
 // ==========================================
 const renderShell = async () => {
+  clearCountdownTimer();
   await refreshNotifications();
 
   const nombreMostrar = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
@@ -305,7 +415,7 @@ const renderShell = async () => {
     { id: 'mensajes', label: 'Mensajes', badge: state.unreadMsgs },
     { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
     { id: 'stock', label: 'Stock e Inventario', badge: isAdmin() ? state.pendingMoves : 0 },
-    { id: 'ventas', label: 'Ventas y Cortes', badge: state.role === 'emprendedor' ? state.pendingCortes : 0 }
+    { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes }
   ];
 
   if (isAdmin()) {
@@ -373,19 +483,33 @@ const renderShell = async () => {
 };
 
 // ==========================================
-// 4. MÓDULO: MURO COMUNITARIO
+// 4. MÓDULO: MURO COMUNITARIO (EVENTOS, EXCLUSIONES, FECHA EN COMENTARIOS, BORRADO)
 // ==========================================
 const renderMuro = async (container) => {
-  const { data: anuncios, error: annErr } = await supabase
-    .from('muro_anuncios')
-    .select('*')
-    .order('creado_el', { ascending: false });
-  const { data: reacciones } = await supabase.from('muro_reacciones').select('*');
-  const { data: comentarios } = await supabase.from('muro_comentarios').select('*').order('creado_el', { ascending: true });
+  clearCountdownTimer();
+  const [
+    { data: anuncios, error: annErr },
+    { data: reacciones },
+    { data: comentarios },
+    { data: emps }
+  ] = await Promise.all([
+    supabase.from('muro_anuncios').select('*').order('creado_el', { ascending: false }),
+    supabase.from('muro_reacciones').select('*'),
+    supabase.from('muro_comentarios').select('*').order('creado_el', { ascending: true }),
+    supabase.from('emprendedores').select('id, nombre_marca, estado').eq('estado', 'activo').order('nombre_marca')
+  ]);
 
   if (annErr) console.error('Error cargando muro:', annErr);
 
   const myName = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
+  const activeEmps = emps || [];
+
+  // Filtrar publicaciones excluidas si el usuario es emprendedor
+  const visibleAnuncios = (anuncios || []).filter(a => {
+    if (isStaff()) return true;
+    const excluidos = Array.isArray(a.excluidos) ? a.excluidos : [];
+    return !excluidos.includes(state.user.id);
+  });
 
   container.innerHTML = `
     ${state.role === 'emprendedor' ? `
@@ -399,35 +523,89 @@ const renderMuro = async (container) => {
 
     ${isAdmin() ? `
       <section class="card-panel">
-        <h3 style="margin-top:0;">Publicar Anuncio (Solo Betty / Admin)</h3>
+        <h3 style="margin-top:0;">Publicar Anuncio o Evento (Solo Betty / Admin)</h3>
         <form id="muroForm">
-          <input type="text" id="muroTitulo" class="form-input" placeholder="Título del anuncio" required style="margin-bottom:8px;" />
-          <textarea id="muroMsg" class="form-input" rows="3" placeholder="Escribe el aviso para todos los emprendedores..." required style="margin-bottom:8px;"></textarea>
-          <button type="submit" class="btn">Publicar Anuncio</button>
+          <input type="text" id="muroTitulo" class="form-input" placeholder="Título del anuncio o evento" required style="margin-bottom:8px;" />
+          <textarea id="muroMsg" class="form-input" rows="3" placeholder="Escribe el aviso para los emprendedores..." required style="margin-bottom:8px;"></textarea>
+
+          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:10px;">
+            <label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:600; cursor:pointer;">
+              <input type="checkbox" id="muroEsEvento" />
+              Programar como Evento (mostrar cuenta regresiva)
+            </label>
+            <div id="muroEventoWrap" style="display:none; margin-top:8px;">
+              <label style="font-size:12px; color:#4a5568; display:block; margin-bottom:4px;">Selecciona fecha y hora del evento:</label>
+              <input type="datetime-local" id="muroFechaEvento" class="form-input" />
+            </div>
+          </div>
+
+          <div style="background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:10px; margin-bottom:10px;">
+            <div style="font-size:13px; font-weight:600; margin-bottom:6px;">Excluir emprendimientos (opcional — quienes marques NO verán esta publicación):</div>
+            ${activeEmps.length === 0
+              ? '<small style="color:#718096;">Aún no hay emprendimientos activos.</small>'
+              : `<div style="display:flex; flex-wrap:wrap; gap:8px;">
+                  ${activeEmps.map(emp => `
+                    <label style="display:inline-flex; align-items:center; gap:5px; font-size:12px; background:#fff; border:1px solid #cbd5e0; border-radius:6px; padding:4px 8px; cursor:pointer;">
+                      <input type="checkbox" class="muro-excl-chk" value="${emp.id}" />
+                      ${emp.nombre_marca}
+                    </label>
+                  `).join('')}
+                </div>`
+            }
+          </div>
+
+          <button type="submit" class="btn">Publicar en el Muro</button>
         </form>
       </section>
     ` : ''}
 
     <section class="card-panel">
       <h3 style="margin-top:0;">Anuncios de Haruss Cake</h3>
-      ${(!anuncios || anuncios.length === 0) ? '<p style="color:#718096;">Aún no hay anuncios publicados.</p>' : anuncios.map(a => {
+      ${visibleAnuncios.length === 0 ? '<p style="color:#718096;">Aún no hay anuncios publicados.</p>' : visibleAnuncios.map(a => {
         const reacts = (reacciones || []).filter(r => r.anuncio_id === a.id);
         const myReact = reacts.find(r => r.usuario_id === state.user.id);
         const coms = (comentarios || []).filter(c => c.anuncio_id === a.id);
+        const excluidos = Array.isArray(a.excluidos) ? a.excluidos : [];
         return `
           <div style="border:1px solid #e2e8f0; border-radius:10px; padding:14px; margin-bottom:14px; background:#fff;">
-            <div style="display:flex; justify-content:space-between;">
-              <strong>${a.titulo}</strong>
-              <small style="color:#718096;">${fmtDate(a.creado_el)}</small>
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:8px; flex-wrap:wrap;">
+              <div>
+                <strong style="font-size:15px;">${a.es_evento ? '📅 ' : ''}${a.titulo}</strong><br>
+                <small style="color:#718096;">Publicado: ${fmtDate(a.creado_el)}</small>
+                ${isAdmin() && excluidos.length > 0
+                  ? `<br><span class="excluidos-tag">Oculto para: ${excluidos.length} ${excluidos.length === 1 ? 'marca' : 'marcas'}</span>`
+                  : ''}
+              </div>
+              ${isAdmin() ? `
+                <button class="btn del-post-btn" data-id="${a.id}" data-titulo="${String(a.titulo).replace(/"/g, '&quot;')}" style="background:#e53e3e; color:#fff; padding:4px 10px; font-size:11px;">Eliminar</button>
+              ` : ''}
             </div>
-            <p style="margin:8px 0; font-size:14px;">${a.mensaje}</p>
-            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px;">
+
+            ${a.es_evento && a.fecha_evento ? `
+              <div class="event-countdown-box">
+                <div style="font-size:12px; font-weight:700; color:#4a5568;">Fecha del evento: ${fmtDate(a.fecha_evento)}</div>
+                <div data-event-target="${a.fecha_evento}">Calculando tiempo restante...</div>
+              </div>
+            ` : ''}
+
+            <p style="margin:10px 0; font-size:14px;">${a.mensaje}</p>
+
+            <div style="display:flex; gap:8px; align-items:center; margin-bottom:10px; flex-wrap:wrap;">
               <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="like" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'like' ? 'background:#cde5ff;' : ''}">👍 ${reacts.filter(r => r.tipo === 'like').length}</button>
               <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="love" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'love' ? 'background:#ffdce5;' : ''}">❤️ ${reacts.filter(r => r.tipo === 'love').length}</button>
               <button class="btn btn-secondary react-btn" data-id="${a.id}" data-tipo="enterado" style="padding:4px 10px; font-size:12px; ${myReact?.tipo === 'enterado' ? 'background:#c6f6d5;' : ''}">✅ Enterado ${reacts.filter(r => r.tipo === 'enterado').length}</button>
             </div>
-            <div style="background:#f8fafc; border-radius:8px; padding:8px;">
-              ${coms.map(c => `<div style="font-size:13px; margin-bottom:4px;"><strong>${c.nombre_mostrar}:</strong> ${c.comentario}</div>`).join('')}
+
+            <div style="background:#f8fafc; border-radius:8px; padding:10px;">
+              ${coms.map(c => `
+                <div style="font-size:13px; margin-bottom:6px; padding-bottom:4px; border-bottom:1px solid #edf2f7;">
+                  <div style="display:flex; justify-content:space-between; gap:8px;">
+                    <strong>${c.nombre_mostrar}</strong>
+                    <small style="color:#718096; font-size:11px;">${fmtDate(c.creado_el)}</small>
+                  </div>
+                  <div>${c.comentario}</div>
+                </div>
+              `).join('')}
               <form class="com-form" data-id="${a.id}" style="display:flex; gap:6px; margin-top:6px;">
                 <input type="text" class="form-input com-input" placeholder="Comentar como ${myName}..." required />
                 <button type="submit" class="btn" style="padding:6px 12px;">Enviar</button>
@@ -439,17 +617,37 @@ const renderMuro = async (container) => {
     </section>
   `;
 
+  startEventCountdowns();
+
   if (isAdmin()) {
+    const chkEv = document.getElementById('muroEsEvento');
+    const wrapEv = document.getElementById('muroEventoWrap');
+    const inpFechaEv = document.getElementById('muroFechaEvento');
+    chkEv.onchange = () => {
+      wrapEv.style.display = chkEv.checked ? 'block' : 'none';
+      inpFechaEv.required = chkEv.checked;
+    };
+
     document.getElementById('muroForm').onsubmit = async (e) => {
       e.preventDefault();
       const tituloEl = document.getElementById('muroTitulo');
       const msgEl = document.getElementById('muroMsg');
+      const esEvento = chkEv.checked;
+      const fechaEventoRaw = inpFechaEv.value;
+      const excluidos = Array.from(document.querySelectorAll('.muro-excl-chk:checked')).map(c => c.value);
+
+      if (esEvento && !fechaEventoRaw) {
+        return alert('Por favor selecciona la fecha y hora del evento.');
+      }
 
       const { error } = await supabase.from('muro_anuncios').insert({
         autor_id: state.user.id,
         autor_nombre: myName,
         titulo: tituloEl.value.trim(),
-        mensaje: msgEl.value.trim()
+        mensaje: msgEl.value.trim(),
+        es_evento: esEvento,
+        fecha_evento: esEvento ? new Date(fechaEventoRaw).toISOString() : null,
+        excluidos
       });
 
       if (error) {
@@ -459,8 +657,25 @@ const renderMuro = async (container) => {
 
       tituloEl.value = '';
       msgEl.value = '';
+      chkEv.checked = false;
+      inpFechaEv.value = '';
       await renderMuro(container);
     };
+
+    container.querySelectorAll('.del-post-btn').forEach(btn => {
+      btn.onclick = () => {
+        showDoubleConfirm({
+          title: 'Eliminar publicación',
+          message: `¿Seguro que quieres eliminar la publicación "${btn.dataset.titulo}"?`,
+          warning: 'También se borrarán sus reacciones y comentarios asociados.',
+          onConfirm: async () => {
+            const { error } = await supabase.from('muro_anuncios').delete().eq('id', btn.dataset.id);
+            if (error) return alert('Error al eliminar publicación: ' + error.message);
+            await renderMuro(container);
+          }
+        });
+      };
+    });
   }
 
   container.querySelectorAll('.react-btn').forEach(btn => {
@@ -476,12 +691,13 @@ const renderMuro = async (container) => {
     form.onsubmit = async (e) => {
       e.preventDefault();
       const input = form.querySelector('.com-input');
-      await supabase.from('muro_comentarios').insert({
+      const { error } = await supabase.from('muro_comentarios').insert({
         anuncio_id: form.dataset.id,
         usuario_id: state.user.id,
         nombre_mostrar: myName,
         comentario: input.value.trim()
       });
+      if (error) return alert('Error al comentar: ' + error.message);
       renderMuro(container);
     };
   });
@@ -887,19 +1103,24 @@ const renderStock = async (container) => {
 };
 
 // ==========================================
-// 8. MÓDULO: VENTAS (MÉTODO DE PAGO + COMISIÓN TARJETA) Y CORTES
+// 8. MÓDULO: VENTAS (BORRADO + DEVOLUCIÓN DE STOCK) Y CORTES (FECHA AUDITABLE + BORRADO PENDIENTES)
 // ==========================================
 const renderVentas = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
+  const empMap = Object.fromEntries((emps || []).map(e => [e.id, e.nombre_marca]));
   const filterEmpId = isStaff() ? null : state.user.id;
 
   let salesQuery = supabase.from('ventas_showroom').select('*').order('creado_el', { ascending: false });
   if (filterEmpId) salesQuery = salesQuery.eq('emprendedor_id', filterEmpId);
-  const { data: sales } = await salesQuery;
+  const { data: sales, error: salesErr } = await salesQuery;
+  if (salesErr) console.error('Error cargando ventas:', salesErr);
 
   let cortesQuery = supabase.from('cortes_showroom').select('*').order('creado_el', { ascending: false });
   if (filterEmpId) cortesQuery = cortesQuery.eq('emprendedor_id', filterEmpId);
-  const { data: cortes } = await cortesQuery;
+  const { data: cortes, error: cortesErr } = await cortesQuery;
+  if (cortesErr) console.error('Error cargando cortes:', cortesErr);
+
+  const todayISO = new Date().toISOString().slice(0, 10);
 
   container.innerHTML = `
     ${isStaff() ? `
@@ -935,11 +1156,22 @@ const renderVentas = async (container) => {
       </div>
       <div style="margin-top:10px; font-size:13px;">
         ${(sales || []).map(v => `
-          <div style="border-bottom:1px solid #edf2f7; padding:6px 0;">
-            <strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${v.metodo_pago.toUpperCase()}
-            ${v.comision_tarjeta_monto > 0 ? `<small>(+${fmtMoney(v.comision_tarjeta_monto)} comisión)</small>` : ''}
-            — <strong>${fmtMoney(v.total_cobrado)}</strong>
-            <br><small style="color:#718096;">${fmtDate(v.creado_el)}</small>
+          <div style="border-bottom:1px solid #edf2f7; padding:8px 0; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${String(v.metodo_pago || '').toUpperCase()}
+              ${v.comision_tarjeta_monto > 0 ? `<small>(+${fmtMoney(v.comision_tarjeta_monto)} comisión)</small>` : ''}
+              — <strong>${fmtMoney(v.total_cobrado)}</strong>
+              <br><small style="color:#718096;">${empMap[v.emprendedor_id] || 'Marca'} · ${fmtDate(v.creado_el)}</small>
+            </div>
+            ${isAdmin() ? `
+              <button class="btn del-venta-btn"
+                data-id="${v.id}"
+                data-prod-id="${v.producto_id || ''}"
+                data-prod-nombre="${String(v.producto_nombre).replace(/"/g, '&quot;')}"
+                data-qty="${v.cantidad}"
+                data-total="${fmtMoney(v.total_cobrado)}"
+                style="background:#e53e3e; color:#fff; padding:4px 10px; font-size:11px;">Eliminar</button>
+            ` : ''}
           </div>
         `).join('') || '<p style="color:#718096;">Sin ventas registradas.</p>'}
       </div>
@@ -948,22 +1180,38 @@ const renderVentas = async (container) => {
     <section class="card-panel">
       <h3 style="margin-top:0;">Cortes</h3>
       ${isAdmin() ? `
-        <form id="corteNewForm" style="display:flex; gap:8px; flex-wrap:wrap; margin-bottom:12px;">
-          <select id="corteEmp" class="form-input" style="width:auto;" required>
+        <form id="corteNewForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); gap:8px; margin-bottom:14px;">
+          <select id="corteEmp" class="form-input" required>
             ${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}
           </select>
-          <input type="number" step="0.01" id="corteMonto" class="form-input" style="width:140px;" placeholder="Monto ($)" required />
+          <input type="number" step="0.01" id="corteMonto" class="form-input" placeholder="Monto ($)" required />
+          <input type="date" id="corteFecha" class="form-input" value="${todayISO}" required />
+          <input type="text" id="corteNotas" class="form-input" placeholder="Notas (opcional)" />
           <button type="submit" class="btn">Marcar Corte</button>
         </form>
       ` : ''}
-      ${(cortes || []).map(c => `
-        <div style="border-bottom:1px solid #edf2f7; padding:8px 0; display:flex; justify-content:space-between; align-items:center;">
-          <span>Corte: <strong>${fmtMoney(c.monto_total)}</strong> · ${fmtDate(c.creado_el)} · <em>${c.estado}</em></span>
-          ${state.role === 'emprendedor' && c.estado === 'pendiente_emprendedor'
-            ? `<button class="btn app-corte-btn" data-id="${c.id}" style="padding:4px 10px;">Confirmar Recibido</button>`
-            : ''}
-        </div>
-      `).join('') || '<p style="color:#718096;">Sin cortes registrados.</p>'}
+      ${(cortes || []).map(c => {
+        const isPend = c.estado === 'pendiente_emprendedor';
+        const marcaNombre = empMap[c.emprendedor_id] || 'Marca';
+        return `
+          <div style="border:1px solid ${isPend ? '#f6ad55' : '#e2e8f0'}; background:${isPend ? '#fffaf0' : '#fff'}; border-radius:8px; padding:10px; margin-bottom:8px; display:flex; justify-content:space-between; align-items:center; gap:8px; flex-wrap:wrap;">
+            <div>
+              <strong>${marcaNombre}</strong> · Corte: <strong>${fmtMoney(c.monto_total)}</strong><br>
+              <small style="color:#4a5568;">Fecha de corte: <strong>${fmtOnlyDate(c.fecha_corte || c.creado_el)}</strong> · Registrado: ${fmtDate(c.creado_el)}</small><br>
+              <small style="font-weight:700; color:${isPend ? '#c05621' : '#2f855a'};">${isPend ? 'PENDIENTE DE APROBACIÓN' : 'APROBADO'}</small>
+              ${c.notas ? `<br><small style="color:#718096;">Nota: ${c.notas}</small>` : ''}
+            </div>
+            <div style="display:flex; gap:6px; flex-wrap:wrap;">
+              ${state.role === 'emprendedor' && isPend
+                ? `<button class="btn app-corte-btn" data-id="${c.id}" style="padding:5px 12px;">Confirmar Recibido</button>`
+                : ''}
+              ${isAdmin() && isPend
+                ? `<button class="btn del-corte-btn" data-id="${c.id}" data-marca="${marcaNombre}" data-monto="${fmtMoney(c.monto_total)}" data-fecha="${fmtOnlyDate(c.fecha_corte || c.creado_el)}" style="background:#e53e3e; color:#fff; padding:5px 10px; font-size:11px;">Eliminar</button>`
+                : ''}
+            </div>
+          </div>
+        `;
+      }).join('') || '<p style="color:#718096;">Sin cortes registrados.</p>'}
     </section>
   `;
 
@@ -1000,7 +1248,7 @@ const renderVentas = async (container) => {
       const comMonto = subtotal * (pct / 100);
       const total = subtotal + comMonto;
 
-      await supabase.from('ventas_showroom').insert({
+      const { error: vErr } = await supabase.from('ventas_showroom').insert({
         emprendedor_id: emp.id,
         producto_id: prod.id,
         producto_nombre: prod.nombre,
@@ -1013,6 +1261,8 @@ const renderVentas = async (container) => {
         total_cobrado: total,
         registrado_por: state.profile.nombre
       });
+      if (vErr) return alert('Error al registrar venta: ' + vErr.message);
+
       await supabase.from('productos_showroom').update({ stock: prod.stock - qty }).eq('id', prod.id);
       alert(`Venta registrada. Total cobrado: ${fmtMoney(total)}`);
       renderVentas(container);
@@ -1022,19 +1272,88 @@ const renderVentas = async (container) => {
   if (isAdmin()) {
     document.getElementById('corteNewForm').onsubmit = async (e) => {
       e.preventDefault();
-      await supabase.from('cortes_showroom').insert({
-        emprendedor_id: document.getElementById('corteEmp').value,
-        monto_total: parseFloat(document.getElementById('corteMonto').value),
+      const empId = document.getElementById('corteEmp').value;
+      const monto = parseFloat(document.getElementById('corteMonto').value);
+      const fechaCorte = document.getElementById('corteFecha').value;
+      const notas = document.getElementById('corteNotas').value.trim();
+
+      const { error } = await supabase.from('cortes_showroom').insert({
+        emprendedor_id: empId,
+        monto_total: monto,
+        fecha_corte: fechaCorte,
+        notas: notas || null,
         estado: 'pendiente_emprendedor'
       });
-      renderVentas(container);
+
+      if (error) {
+        alert('Error al registrar el corte: ' + error.message);
+        return;
+      }
+
+      alert('Corte registrado y enviado al emprendedor para su aprobación.');
+      await renderShell();
     };
+
+    container.querySelectorAll('.del-corte-btn').forEach(btn => {
+      btn.onclick = () => {
+        showDoubleConfirm({
+          title: 'Eliminar solicitud de corte',
+          message: `¿Seguro que quieres eliminar el corte de "${btn.dataset.marca}" por ${btn.dataset.monto} (fecha ${btn.dataset.fecha})?`,
+          warning: 'Solo se pueden eliminar cortes que aún no han sido aprobados por el emprendedor.',
+          onConfirm: async () => {
+            const { error } = await supabase
+              .from('cortes_showroom')
+              .delete()
+              .eq('id', btn.dataset.id)
+              .eq('estado', 'pendiente_emprendedor');
+            if (error) return alert('Error al eliminar corte: ' + error.message);
+            await renderShell();
+          }
+        });
+      };
+    });
+
+    container.querySelectorAll('.del-venta-btn').forEach(btn => {
+      btn.onclick = () => {
+        const qty = parseInt(btn.dataset.qty, 10) || 0;
+        const prodId = btn.dataset.prodId;
+        const prodNombre = btn.dataset.prodNombre;
+
+        showDoubleConfirm({
+          title: 'Eliminar venta',
+          message: `¿Seguro que quieres eliminar la venta de "${prodNombre}" (x${qty}) por ${btn.dataset.total}?`,
+          warning: `Al eliminar esta venta se devolverán ${qty} ${qty === 1 ? 'pieza' : 'piezas'} al stock de "${prodNombre}".`,
+          onConfirm: async () => {
+            if (prodId && qty > 0) {
+              const { data: prod } = await supabase
+                .from('productos_showroom')
+                .select('stock')
+                .eq('id', prodId)
+                .maybeSingle();
+              if (prod) {
+                await supabase
+                  .from('productos_showroom')
+                  .update({ stock: Number(prod.stock || 0) + qty })
+                  .eq('id', prodId);
+              }
+            }
+            const { error } = await supabase.from('ventas_showroom').delete().eq('id', btn.dataset.id);
+            if (error) return alert('Error al eliminar venta: ' + error.message);
+            await renderVentas(container);
+          }
+        });
+      };
+    });
   }
 
   container.querySelectorAll('.app-corte-btn').forEach(btn => {
     btn.onclick = async () => {
-      await supabase.from('cortes_showroom').update({ estado: 'aprobado', aprobado_el: new Date().toISOString() }).eq('id', btn.dataset.id);
-      renderShell();
+      const { error } = await supabase
+        .from('cortes_showroom')
+        .update({ estado: 'aprobado', aprobado_el: new Date().toISOString() })
+        .eq('id', btn.dataset.id);
+      if (error) return alert('Error al confirmar corte: ' + error.message);
+      await renderShell();
     };
   });
 
@@ -1189,19 +1508,19 @@ const renderRegistros = async (container) => {
   });
 
   container.querySelectorAll('.del-emp-btn').forEach(btn => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const marca = btn.dataset.marca;
-      const confirmado = confirm(`¿Seguro que deseas eliminar a "${marca}"?\n\nSe borrará su perfil, sus productos/stock y se liberarán sus espacios en los racks.`);
-      if (!confirmado) return;
-
-      const { error } = await supabase.from('emprendedores').delete().eq('id', btn.dataset.id);
-      if (error) {
-        alert('Error al eliminar emprendimiento: ' + error.message);
-        return;
-      }
-
-      alert(`"${marca}" fue eliminado correctamente.`);
-      renderShell();
+      showDoubleConfirm({
+        title: 'Eliminar emprendimiento',
+        message: `¿Seguro que deseas eliminar a "${marca}"?`,
+        warning: 'Se borrará su perfil, sus productos/stock y se liberarán sus espacios en los racks.',
+        onConfirm: async () => {
+          const { error } = await supabase.from('emprendedores').delete().eq('id', btn.dataset.id);
+          if (error) return alert('Error al eliminar emprendimiento: ' + error.message);
+          alert(`"${marca}" fue eliminado correctamente.`);
+          renderShell();
+        }
+      });
     };
   });
 };

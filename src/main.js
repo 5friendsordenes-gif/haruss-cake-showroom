@@ -4,6 +4,40 @@ import { exportToExcel } from './modules/exports.js';
 
 const app = document.getElementById('app');
 
+let deferredInstallPrompt = null;
+
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  deferredInstallPrompt = e;
+});
+
+const handleInstallAppClick = async () => {
+  if (deferredInstallPrompt) {
+    deferredInstallPrompt.prompt();
+    await deferredInstallPrompt.userChoice;
+    deferredInstallPrompt = null;
+    return;
+  }
+
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const modal = document.createElement('div');
+  modal.className = 'modal-bg';
+  modal.innerHTML = `
+    <div class="modal-card">
+      <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px;">
+        <h3 style="margin:0;">Instalar Haruss Cake</h3>
+        <button id="closeInstallModal" class="btn btn-secondary" style="padding:4px 10px;">X</button>
+      </div>
+      ${isIOS
+        ? `<p style="font-size:14px; line-height:1.5;">En Safari: toca <strong>Compartir</strong> (cuadro con flecha) y luego <strong>Agregar a inicio</strong>.</p>`
+        : `<p style="font-size:14px; line-height:1.5;">Abre el menú del navegador (<strong>⋮</strong>) y toca <strong>Instalar aplicación</strong> o <strong>Agregar a pantalla principal</strong>.</p>`
+      }
+    </div>
+  `;
+  document.body.appendChild(modal);
+  document.getElementById('closeInstallModal').onclick = () => modal.remove();
+};
+
 let state = {
   user: null,
   role: null, // 'duena' | 'admin' | 'empleado' | 'emprendedor'
@@ -54,7 +88,8 @@ const renderLogin = () => {
 
       <div style="text-align:center; margin-top:16px; border-top:1px solid #e2e8f0; padding-top:14px;">
         <p style="font-size:12px; color:#4a5568; margin-bottom:8px;">¿Eres nuevo emprendedor en el showroom?</p>
-        <button id="openRegisterBtn" class="btn btn-secondary" style="width:100%;">Registrar Emprendimiento</button>
+        <button id="openRegisterBtn" class="btn btn-secondary" style="width:100%; margin-bottom:8px;">Registrar Emprendimiento</button>
+        <button id="loginInstallBtn" class="btn" style="width:100%;">Descargar App</button>
       </div>
     </div>
   `;
@@ -71,6 +106,7 @@ const renderLogin = () => {
   });
 
   document.getElementById('openRegisterBtn').addEventListener('click', renderRegisterModal);
+  document.getElementById('loginInstallBtn').addEventListener('click', handleInstallAppClick);
 };
 
 const renderRegisterModal = () => {
@@ -287,7 +323,10 @@ const renderShell = async () => {
           <small style="color:#4a5568;">${nombreMostrar} · ${state.role.toUpperCase()}</small>
         </div>
       </div>
-      <button id="logoutBtn" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;">Salir</button>
+      <div style="display:flex; align-items:center; gap:8px;">
+        <button id="installAppBtn" class="btn" style="padding:6px 12px; font-size:12px;">Descargar App</button>
+        <button id="logoutBtn" class="btn btn-secondary" style="padding:6px 12px; font-size:12px;">Salir</button>
+      </div>
     </header>
 
     <div id="drawerOverlay" class="drawer-overlay"></div>
@@ -307,6 +346,7 @@ const renderShell = async () => {
     <main id="tabContent" style="padding:16px; max-width:960px; margin:0 auto;"></main>
   `;
 
+  document.getElementById('installAppBtn').onclick = handleInstallAppClick;
   document.getElementById('logoutBtn').onclick = logout;
   const drawer = document.getElementById('sideDrawer');
   const overlay = document.getElementById('drawerOverlay');
@@ -336,9 +376,14 @@ const renderShell = async () => {
 // 4. MÓDULO: MURO COMUNITARIO
 // ==========================================
 const renderMuro = async (container) => {
-  const { data: anuncios } = await supabase.from('muro_anuncios').select('*').order('creado_el', { ascending: false });
+  const { data: anuncios, error: annErr } = await supabase
+    .from('muro_anuncios')
+    .select('*')
+    .order('creado_el', { ascending: false });
   const { data: reacciones } = await supabase.from('muro_reacciones').select('*');
   const { data: comentarios } = await supabase.from('muro_comentarios').select('*').order('creado_el', { ascending: true });
+
+  if (annErr) console.error('Error cargando muro:', annErr);
 
   const myName = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
 
@@ -394,7 +439,7 @@ const renderMuro = async (container) => {
     </section>
   `;
 
- if (isAdmin()) {
+  if (isAdmin()) {
     document.getElementById('muroForm').onsubmit = async (e) => {
       e.preventDefault();
       const tituloEl = document.getElementById('muroTitulo');
@@ -417,6 +462,7 @@ const renderMuro = async (container) => {
       await renderMuro(container);
     };
   }
+
   container.querySelectorAll('.react-btn').forEach(btn => {
     btn.onclick = async () => {
       const anuncio_id = btn.dataset.id;
@@ -765,7 +811,7 @@ const renderStock = async (container) => {
         e.preventDefault();
         const nombre = document.getElementById('npNombre').value.trim();
         const precio = parseFloat(document.getElementById('npPrecio').value);
-        const stock = parseInt(document.getElementById('npCant').value);
+        const stock = parseInt(document.getElementById('npCant').value, 10);
         const descripcion = document.getElementById('npDesc').value.trim();
 
         await supabase.from('movimientos_stock').insert({
@@ -945,7 +991,7 @@ const renderVentas = async (container) => {
       e.preventDefault();
       const emp = (emps || []).find(x => x.nombre_marca.toLowerCase() === empInp.value.trim().toLowerCase());
       const prod = loadedProds.find(p => p.id === prodSel.value);
-      const qty = parseInt(document.getElementById('posQty').value);
+      const qty = parseInt(document.getElementById('posQty').value, 10);
       if (!emp || !prod) return alert('Selecciona emprendedor y producto válidos.');
       if (qty > prod.stock) return alert('Cantidad supera el stock disponible.');
 
@@ -1074,7 +1120,6 @@ const renderRegistros = async (container) => {
     ` : ''}
   `;
 
-  // Aprobar emprendimiento
   container.querySelectorAll('.app-emp-btn').forEach(btn => {
     btn.onclick = () => {
       const modal = document.createElement('div');
@@ -1116,8 +1161,8 @@ const renderRegistros = async (container) => {
         e.preventDefault();
         const { error } = await supabase.from('emprendedores').update({
           estado: 'activo',
-          dia_pago_renta: parseInt(document.getElementById('aeRenta').value),
-          dia_corte: parseInt(document.getElementById('aeCorte').value),
+          dia_pago_renta: parseInt(document.getElementById('aeRenta').value, 10),
+          dia_corte: parseInt(document.getElementById('aeCorte').value, 10),
           dia_visita: document.getElementById('aeVisita').value
         }).eq('id', btn.dataset.id);
         if (error) return alert('Error al aprobar: ' + error.message);
@@ -1127,7 +1172,6 @@ const renderRegistros = async (container) => {
     };
   });
 
-  // Rechazar emprendimiento
   container.querySelectorAll('.rej-emp-btn').forEach(btn => {
     btn.onclick = async () => {
       const motivo = prompt('Motivo de rechazo:') || 'Sin especificar';
@@ -1136,7 +1180,6 @@ const renderRegistros = async (container) => {
     };
   });
 
-  // Cambiar estado de renta
   container.querySelectorAll('.tog-renta-btn').forEach(btn => {
     btn.onclick = async () => {
       const current = btn.dataset.pagada === 'true';
@@ -1145,7 +1188,6 @@ const renderRegistros = async (container) => {
     };
   });
 
-  // Eliminar emprendimiento
   container.querySelectorAll('.del-emp-btn').forEach(btn => {
     btn.onclick = async () => {
       const marca = btn.dataset.marca;

@@ -25,7 +25,7 @@ const toAuthEmail = (input) => {
   const clean = input.trim().toLowerCase();
   if (clean.includes('@')) return clean;
   const digits = clean.replace(/\D/g, '');
-  return `${digits}@haruss.local`;
+  return `${digits}@harusscake.com`;
 };
 
 const fmtMoney = (n) => `$${Number(n || 0).toFixed(2)}`;
@@ -163,7 +163,7 @@ const renderRegisterModal = () => {
     if (tel.length !== 10) return alert('El teléfono debe tener exactamente 10 dígitos.');
     if (tipo === 'otro' && !tipoOtro) return alert('Por favor especifica qué tipo de producto vendes.');
 
-    const authEmail = `${tel}@haruss.local`;
+    const authEmail = `${tel}@harusscake.com`;
     const { data: authData, error: authErr } = await supabase.auth.signUp({
       email: authEmail,
       password: pass,

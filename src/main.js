@@ -1077,46 +1077,76 @@ const openRackFrontModal = async (lado, num, emps, empMap, parentContainer) => {
 };
 
 // ==========================================
-// 7. STOCK
+// 7. STOCK (CON VALIDACIÓN DE ERRORES REAL)
 // ==========================================
 const renderStock = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
   const selectedEmpId = isStaff() ? (emps?.[0]?.id || null) : state.user.id;
   const renderInner = async (empId) => {
-    const [{ data: prods }, { data: moves }] = await Promise.all([
+    const [{ data: prods, error: pErr }, { data: moves, error: mErr }] = await Promise.all([
       empId ? supabase.from('productos_showroom').select('*').eq('emprendedor_id', empId).order('nombre') : { data: [] },
       empId ? supabase.from('movimientos_stock').select('*').eq('emprendedor_id', empId).order('solicitado_el', { ascending: false }) : { data: [] }
     ]);
+    if (pErr) console.error('Error cargando productos:', pErr);
+    if (mErr) console.error('Error cargando movimientos:', mErr);
+
     const bodyEl = document.getElementById('stockBody');
     bodyEl.innerHTML = `
       ${state.role === 'emprendedor' ? `<div class="card-panel"><h4 style="margin-top:0;">Solicitar Ingreso de Stock</h4><form id="newProdForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px;"><input type="text" id="npNombre" class="form-input" placeholder="Producto" required /><input type="number" step="0.01" id="npPrecio" class="form-input" placeholder="Precio ($)" required /><input type="number" id="npCant" class="form-input" placeholder="Cantidad" required min="1" /><input type="text" id="npDesc" class="form-input" placeholder="Descripción" /><button type="submit" class="btn">Solicitar</button></form></div>` : ''}
       <div class="card-panel"><h4 style="margin-top:0;">Productos en Despensa / Showroom</h4>${(prods || []).map(p => `<div class="receipt-row"><div><strong>${p.nombre}</strong><br><small style="color:var(--text-muted);">${p.descripcion || '-'} · ${fmtMoney(p.precio)}</small></div><strong>${p.stock} pzas</strong></div>`).join('') || '<p style="color:var(--text-muted);">Sin productos.</p>'}</div>
       <div class="card-panel">
         <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;"><h4 style="margin:0;">Historial de Movimientos</h4><button id="expStkBtn" class="btn btn-secondary">Descargar Excel</button></div>
-        <div style="margin-top:10px;">${(moves || []).map(m => `<div class="receipt-row"><div><strong>${m.tipo.toUpperCase()}</strong> · ${m.datos_nuevos?.nombre || 'Producto'} (${m.cantidad_cambio > 0 ? '+' : ''}${m.cantidad_cambio})<br><small style="color:var(--text-muted);">${fmtDate(m.solicitado_el)} · ${m.estado}</small></div>${isAdmin() && m.estado === 'pendiente' ? `<div style="display:flex; gap:6px;"><button class="btn app-move-btn" data-id="${m.id}">Aprobar</button><button class="btn btn-secondary rej-move-btn" data-id="${m.id}">Rechazar</button></div>` : ''}</div>`).join('') || '<p style="color:var(--text-muted);">Sin movimientos.</p>'}</div>
+        <div style="margin-top:10px;">${(moves || []).map(m => `<div class="receipt-row"><div><strong>${m.tipo.toUpperCase()}</strong> · ${m.datos_nuevos?.nombre || 'Producto'} (${m.cantidad_cambio > 0 ? '+' : ''}${m.cantidad_cambio})<br><small style="color:var(--text-muted);">${fmtDate(m.solicitado_el)} · <strong>${m.estado}</strong></small></div>${isAdmin() && m.estado === 'pendiente' ? `<div style="display:flex; gap:6px;"><button class="btn app-move-btn" data-id="${m.id}">Aprobar</button><button class="btn btn-secondary rej-move-btn" data-id="${m.id}">Rechazar</button></div>` : ''}</div>`).join('') || '<p style="color:var(--text-muted);">Sin movimientos.</p>'}</div>
       </div>
     `;
     const npForm = document.getElementById('newProdForm');
     if (npForm) {
       npForm.onsubmit = async (e) => {
         e.preventDefault();
-        await supabase.from('movimientos_stock').insert({ emprendedor_id: state.user.id, tipo: 'ingreso', cantidad_cambio: parseInt(document.getElementById('npCant').value, 10), datos_nuevos: { nombre: document.getElementById('npNombre').value.trim(), precio: parseFloat(document.getElementById('npPrecio').value), stock: parseInt(document.getElementById('npCant').value, 10), descripcion: document.getElementById('npDesc').value.trim() }, estado: 'pendiente' });
-        alert('Solicitud enviada.');
-        renderInner(empId);
+        const cant = parseInt(document.getElementById('npCant').value, 10);
+        const { error } = await supabase.from('movimientos_stock').insert({
+          emprendedor_id: state.user.id,
+          tipo: 'ingreso',
+          cantidad_cambio: cant,
+          datos_nuevos: {
+            nombre: document.getElementById('npNombre').value.trim(),
+            precio: parseFloat(document.getElementById('npPrecio').value),
+            stock: cant,
+            descripcion: document.getElementById('npDesc').value.trim()
+          },
+          estado: 'pendiente'
+        });
+        if (error) {
+          alert('Error al enviar solicitud de stock: ' + error.message);
+          return;
+        }
+        alert('Solicitud enviada. Betty debe aprobarla para que aparezca en el stock.');
+        await renderInner(empId);
       };
     }
     bodyEl.querySelectorAll('.app-move-btn').forEach(btn => {
       btn.onclick = async () => {
         const move = (moves || []).find(x => x.id === btn.dataset.id);
         const d = move.datos_nuevos || {};
-        if (move.tipo === 'ingreso' && !move.producto_id) await supabase.from('productos_showroom').insert({ emprendedor_id: move.emprendedor_id, nombre: d.nombre, precio: d.precio, stock: d.stock, descripcion: d.descripcion || '' });
-        await supabase.from('movimientos_stock').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', move.id);
+        if (move.tipo === 'ingreso' && !move.producto_id) {
+          const { error: insErr } = await supabase.from('productos_showroom').insert({
+            emprendedor_id: move.emprendedor_id,
+            nombre: d.nombre,
+            precio: d.precio,
+            stock: d.stock,
+            descripcion: d.descripcion || ''
+          });
+          if (insErr) return alert('Error al agregar producto al stock: ' + insErr.message);
+        }
+        const { error: updErr } = await supabase.from('movimientos_stock').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', move.id);
+        if (updErr) return alert('Error al aprobar movimiento: ' + updErr.message);
         renderShell();
       };
     });
     bodyEl.querySelectorAll('.rej-move-btn').forEach(btn => {
       btn.onclick = async () => {
-        await supabase.from('movimientos_stock').update({ estado: 'rechazado', motivo_rechazo: prompt('Motivo:') || '-', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+        const { error } = await supabase.from('movimientos_stock').update({ estado: 'rechazado', motivo_rechazo: prompt('Motivo:') || '-', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+        if (error) return alert('Error al rechazar movimiento: ' + error.message);
         renderShell();
       };
     });

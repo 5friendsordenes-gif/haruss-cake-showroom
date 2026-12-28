@@ -3,6 +3,10 @@ import { initInactivityTimeout, logout } from './modules/auth.js';
 import { exportToExcel } from './modules/exports.js';
 
 const app = document.getElementById('app');
+
+// ==========================================
+// NOTIFICACIONES PUSH NATIVAS (VAPID)
+// ==========================================
 const VAPID_PUBLIC_KEY = 'BAjpiuJLauPHn0MY1cG4y4rWqcHHMrYrTE8e-Wa55DlogzQCwUROOaDnyByfnDCDrp_iJOBDwU-cqnsPAQSvSUk';
 
 const urlBase64ToUint8Array = (base64String) => {
@@ -313,7 +317,7 @@ const showLoader = (container) => {
 // ==========================================
 // ESTADO GLOBAL Y PERSISTENCIA DE PESTAÑA
 // ==========================================
-const VALID_TABS = ['inicio', 'muro', 'mensajes', 'mapa', 'stock', 'ventas', 'perfil', 'registros', 'auditoria', 'privacidad'];
+const VALID_TABS = ['inicio', 'muro', 'mensajes', 'mapa', 'stock', 'ventas', 'renta', 'perfil', 'registros', 'auditoria', 'privacidad'];
 const getInitialTab = () => {
   const hashTab = (window.location.hash || '').replace('#', '').trim();
   if (VALID_TABS.includes(hashTab)) return hashTab;
@@ -429,7 +433,7 @@ const stopRealtime = () => {
 
 const startRealtime = () => {
   stopRealtime();
-  if (!state.user) return;
+  if (!state.user || state.role === 'empleado') return;
 
   realtimeChannel = supabase
     .channel('haruss-live')
@@ -465,6 +469,15 @@ const startRealtime = () => {
         if (state.activeTab === 'ventas') {
           const c = document.getElementById('tabContent');
           if (c) renderVentas(c);
+        }
+      });
+    })
+    .on('postgres_changes', { event: '*', schema: 'public', table: 'solicitudes_renta' }, () => {
+      refreshNotifications().then(() => {
+        updateTopBadges();
+        if (state.activeTab === 'renta' && state.role === 'emprendedor') {
+          const c = document.getElementById('tabContent');
+          if (c) renderRentaEmprendedor(c);
         }
       });
     })
@@ -726,6 +739,13 @@ const renderRegisterModal = () => {
 // 2. NOTIFICACIONES Y SHELL
 // ==========================================
 const refreshNotifications = async () => {
+  if (state.role === 'empleado') {
+    state.unreadMsgs = 0; state.pendingApps = 0; state.pendingMoves = 0;
+    state.pendingCortes = 0; state.pendingRentChanges = 0; state.pendingPassReqs = 0;
+    state.notifCount = 0;
+    return;
+  }
+
   const uid = state.user.id;
   const { count: unread } = await supabase.from('mensajes_internos').select('*', { count: 'exact', head: true }).eq('destinatario_id', uid).eq('leido', false);
   state.unreadMsgs = unread || 0;
@@ -785,21 +805,36 @@ const renderShell = async () => {
   }
 
   const isDark = document.documentElement.getAttribute('data-theme') === 'dark';
-  const menuItems = [
-    { id: 'inicio', label: 'Inicio', badge: 0 },
-    { id: 'muro', label: 'Muro Comunitario', badge: 0 },
-    { id: 'mensajes', label: 'Mensajes', badge: state.unreadMsgs },
-    { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
-    { id: 'stock', label: 'Stock e Inventario', badge: state.pendingMoves },
-    { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes },
-    { id: 'perfil', label: 'Perfil / QR / Clave', badge: 0 }
-  ];
-  if (isAdmin()) {
-    menuItems.push({ id: 'registros', label: 'Emprendedores / Rentas', badge: state.pendingApps + state.pendingRentChanges });
-    menuItems.push({ id: 'auditoria', label: 'Bitácora de Auditoría', badge: 0 });
-  }
-  if (state.role === 'duena') {
-    menuItems.push({ id: 'privacidad', label: 'Contraseñas y Privacidad', badge: state.pendingPassReqs });
+  let menuItems = [];
+  if (state.role === 'empleado') {
+    // Kevin: únicamente registrar ventas y su perfil
+    menuItems = [
+      { id: 'ventas', label: 'Registrar Ventas', badge: 0 },
+      { id: 'perfil', label: 'Perfil / Clave', badge: 0 }
+    ];
+    if (!['ventas', 'perfil'].includes(state.activeTab)) {
+      setActiveTab('ventas');
+    }
+  } else {
+    menuItems = [
+      { id: 'inicio', label: 'Inicio', badge: 0 },
+      { id: 'muro', label: 'Muro Comunitario', badge: 0 },
+      { id: 'mensajes', label: 'Mensajes', badge: state.unreadMsgs },
+      { id: 'mapa', label: 'Mapa de Racks', badge: 0 },
+      { id: 'stock', label: 'Stock e Inventario', badge: state.pendingMoves },
+      { id: 'ventas', label: 'Ventas y Cortes', badge: state.pendingCortes }
+    ];
+    if (state.role === 'emprendedor') {
+      menuItems.push({ id: 'renta', label: 'Mi Renta y Contrato', badge: state.pendingRentChanges });
+    }
+    menuItems.push({ id: 'perfil', label: 'Perfil / QR / Clave', badge: 0 });
+    if (isAdmin()) {
+      menuItems.push({ id: 'registros', label: 'Emprendedores / Rentas', badge: state.pendingApps + state.pendingRentChanges });
+      menuItems.push({ id: 'auditoria', label: 'Bitácora de Auditoría', badge: 0 });
+    }
+    if (state.role === 'duena') {
+      menuItems.push({ id: 'privacidad', label: 'Contraseñas y Privacidad', badge: state.pendingPassReqs });
+    }
   }
 
   app.innerHTML = `
@@ -846,8 +881,8 @@ const renderShell = async () => {
   `;
 
   document.getElementById('themeToggleBtn').onclick = toggleTheme;
-  document.getElementById('installAppBtn').onclick = handleInstallAppClick;
   document.getElementById('enablePushBtn').onclick = registerPushNotifications;
+  document.getElementById('installAppBtn').onclick = handleInstallAppClick;
   document.getElementById('logoutBtn').onclick = () => { stopRealtime(); logout(); };
   document.getElementById('drawerTermsBtn').onclick = () => openTermsModal(false);
   document.getElementById('footerTermsLink').onclick = (e) => { e.preventDefault(); openTermsModal(false); };
@@ -871,6 +906,9 @@ const renderShell = async () => {
     });
   }
 
+  if (state.role === 'empleado' && !['ventas', 'perfil'].includes(state.activeTab)) {
+    setActiveTab('ventas');
+  }
   const container = document.getElementById('tabContent');
   showLoader(container);
   if (state.activeTab === 'inicio') await renderInicio(container);
@@ -879,15 +917,19 @@ const renderShell = async () => {
   else if (state.activeTab === 'mapa') await renderMapa(container);
   else if (state.activeTab === 'stock') await renderStock(container);
   else if (state.activeTab === 'ventas') await renderVentas(container);
+  else if (state.activeTab === 'renta' && state.role === 'emprendedor') await renderRentaEmprendedor(container);
   else if (state.activeTab === 'perfil') await renderPerfil(container);
   else if (state.activeTab === 'registros' && isAdmin()) await renderRegistros(container);
   else if (state.activeTab === 'auditoria' && isAdmin()) await renderAuditoria(container);
   else if (state.activeTab === 'privacidad' && state.role === 'duena') await renderPrivacidad(container);
-  else { setActiveTab('inicio'); await renderInicio(container); }
+  else {
+    setActiveTab(state.role === 'empleado' ? 'ventas' : 'inicio');
+    await (state.role === 'empleado' ? renderVentas(container) : renderInicio(container));
+  }
 };
 
 // ==========================================
-// 3. INICIO (STOCK BAJO + PRÓXIMOS CORTES)
+// 3. INICIO (STOCK BAJO + PRÓXIMOS CORTES + ASISTENCIA)
 // ==========================================
 const renderInicio = async (container) => {
   const now = new Date();
@@ -912,7 +954,7 @@ const renderInicio = async (container) => {
     return !excluidos.includes(state.user.id);
   });
 
-  if (isStaff()) {
+  if (isAdmin()) {
     const totalVentasMes = (sales || []).reduce((acc, v) => acc + Number(v.total_cobrado || 0), 0);
     const visitasHoy = activeEmps.filter(e => (e.dia_visita || '').toLowerCase() === todayDayName.toLowerCase());
     const conRetraso = activeEmps.filter(e => calcRentDelayDays(e.dia_pago_renta, e.renta_pagada_mes) > 0);
@@ -983,14 +1025,15 @@ const renderInicio = async (container) => {
 
     container.querySelectorAll('.mark-visit-btn').forEach(btn => {
       btn.onclick = async () => {
-        const { error } = await supabase.from('visitas_showroom').insert({
+        const { error } = await supabase.from('visitas_showroom').upsert({
           emprendedor_id: btn.dataset.id,
           fecha_visita: todayISO,
           estado: btn.dataset.estado,
           registrado_por: state.profile.nombre
-        });
+        }, { onConflict: 'emprendedor_id,fecha_visita' });
         if (error) return alert('Error al guardar visita: ' + error.message);
         await logAudit('Visita', `Marcó ${btn.dataset.estado} para ${btn.dataset.marca}`);
+        showToast('Visita registrada', `${btn.dataset.marca}: ${btn.dataset.estado === 'asistio' ? 'Asistió' : 'No asistió'}`);
         await renderInicio(container);
       };
     });
@@ -1003,6 +1046,7 @@ const renderInicio = async (container) => {
     const me = activeEmps.find(e => e.id === state.user.id) || state.profile;
     const c = calcConsistencyScore(me, visits || []);
     const tocaHoy = (me.dia_visita || '').toLowerCase() === todayDayName.toLowerCase();
+    const visitaHoyReg = (visits || []).find(v => v.emprendedor_id === state.user.id && String(v.fecha_visita).slice(0, 10) === todayISO);
     const diasCorte = daysUntilDayOfMonth(me.dia_corte);
 
     container.innerHTML = `
@@ -1015,20 +1059,20 @@ const renderInicio = async (container) => {
       </div>
 
       ${tocaHoy ? `<div class="card-panel" style="background:var(--accent-soft); border-color:var(--accent);"><strong>🔔 ¡Hoy te toca visita al showroom (${todayDayName})!</strong> Recuerda pasar a surtir tu producto.</div>` : ''}
+      ${visitaHoyReg ? `
+        <div class="card-panel" style="background:${visitaHoyReg.estado === 'asistio' ? '#f0fff4' : '#fff5f5'}; border-color:${visitaHoyReg.estado === 'asistio' ? '#2f855a' : '#c53030'};">
+          <strong>${visitaHoyReg.estado === 'asistio' ? '✅ Asistencia registrada hoy' : '❌ Falta registrada hoy'}</strong>
+          <small style="display:block; color:var(--text-muted); margin-top:2px;">Registrado por: ${visitaHoyReg.registrado_por || 'Haruss Cake'} · ${fmtOnlyDate(visitaHoyReg.fecha_visita)}</small>
+        </div>
+      ` : ''}
       ${diasCorte !== null && diasCorte <= 3 ? `<div class="card-panel" style="background:#fef3c7; border-color:#f59e0b;"><strong>⏰ Tu próximo corte es en ${diasCorte === 0 ? 'HOY' : `${diasCorte} días`}</strong> (día ${me.dia_corte}).</div>` : ''}
 
-      ${myRentReqs.map(r => `
+      ${myRentReqs.length > 0 ? `
         <div class="card-panel" style="border:2px solid #f6ad55;">
-          <h4 style="margin-top:0;">Solicitud de cambio de renta pendiente</h4>
-          <p style="font-size:13px;">Renta actual: <strong>${fmtMoney(r.monto_anterior)}</strong> → Nueva renta: <strong>${fmtMoney(r.monto_nuevo)}</strong></p>
-          ${r.motivo ? `<p style="font-size:12px;">Motivo: ${r.motivo}</p>` : ''}
-          ${r.contrato_url ? `<p><a href="${r.contrato_url}" target="_blank" style="color:var(--accent); font-weight:700;">Ver nuevo contrato adjunto</a></p>` : ''}
-          <div style="display:flex; gap:8px;">
-            <button class="btn app-rent-btn" data-id="${r.id}" data-monto="${r.monto_nuevo}" data-url="${r.contrato_url || ''}">Aprobar Cambio</button>
-            <button class="btn btn-secondary rej-rent-btn" data-id="${r.id}">Rechazar</button>
-          </div>
+          <h4 style="margin-top:0;">Tienes ${myRentReqs.length} solicitud(es) de cambio de renta pendiente(s)</h4>
+          <button type="button" id="goToRentaBtn" class="btn">Ir a Mi Renta y Contrato</button>
         </div>
-      `).join('')}
+      ` : ''}
 
       <div class="vitrina-grid">
         <div class="vitrina-card"><div class="vitrina-label">Mis ventas del mes</div><div class="vitrina-value">${fmtMoney(totalMySales)}</div></div>
@@ -1052,24 +1096,8 @@ const renderInicio = async (container) => {
       </section>
     `;
 
-    container.querySelectorAll('.app-rent-btn').forEach(btn => {
-      btn.onclick = async () => {
-        await supabase.from('solicitudes_renta').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
-        const upd = { monto_renta: parseFloat(btn.dataset.monto) };
-        if (btn.dataset.url) upd.contrato_url = btn.dataset.url;
-        await supabase.from('emprendedores').update(upd).eq('id', state.user.id);
-        await logAudit('Renta aprobada', `Aprobó nueva renta de ${fmtMoney(btn.dataset.monto)}`);
-        alert('Cambio de renta aprobado.');
-        await renderShell();
-      };
-    });
-    container.querySelectorAll('.rej-rent-btn').forEach(btn => {
-      btn.onclick = async () => {
-        await supabase.from('solicitudes_renta').update({ estado: 'rechazado', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
-        await logAudit('Renta rechazada', `Rechazó solicitud de cambio de renta`);
-        await renderShell();
-      };
-    });
+    const goRenta = document.getElementById('goToRentaBtn');
+    if (goRenta) goRenta.onclick = () => { setActiveTab('renta'); renderShell(); };
   }
   startEventCountdowns();
 };
@@ -1089,7 +1117,7 @@ const renderMuro = async (container) => {
   const myName = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
   const activeEmps = emps || [];
   const visibleAnuncios = (anuncios || []).filter(a => {
-    if (isStaff()) return true;
+    if (isAdmin()) return true;
     const excluidos = Array.isArray(a.excluidos) ? a.excluidos : [];
     return !excluidos.includes(state.user.id);
   });
@@ -1229,7 +1257,7 @@ const renderMensajes = async (container) => {
   });
 
   const contacts = [
-    ...(staff || []).map(s => ({ id: s.id, label: `${s.nombre} (Haruss)`, unread: unreadBySender[s.id] || 0 })),
+    ...(staff || []).filter(s => s.rol !== 'empleado').map(s => ({ id: s.id, label: `${s.nombre} (Haruss)`, unread: unreadBySender[s.id] || 0 })),
     ...(emps || []).map(e => ({ id: e.id, label: e.nombre_marca, unread: unreadBySender[e.id] || 0 }))
   ]
     .filter(c => c.id !== state.user.id)
@@ -1402,7 +1430,7 @@ const renderStock = async (container) => {
   const empsWithBadges = (emps || []).map(e => ({ ...e, pending: pendingByEmp[e.id] || 0 }))
     .sort((a, b) => b.pending - a.pending || a.nombre_marca.localeCompare(b.nombre_marca));
 
-  const selectedEmpId = isStaff()
+  const selectedEmpId = isAdmin()
     ? (state.selectedStockEmpId && empsWithBadges.some(e => e.id === state.selectedStockEmpId) ? state.selectedStockEmpId : (empsWithBadges[0]?.id || null))
     : state.user.id;
   state.selectedStockEmpId = selectedEmpId;
@@ -1661,7 +1689,7 @@ const renderStock = async (container) => {
           </div>
         </div>
       ` : ''}
-      ${isStaff() ? `
+      ${isAdmin() ? `
         <select id="stockEmpSelect" class="form-input">
           ${empsWithBadges.map(e => `<option value="${e.id}" ${e.id === selectedEmpId ? 'selected' : ''}>${e.pending > 0 ? `🔔 (${e.pending}) ` : ''}${e.nombre_marca}</option>`).join('')}
         </select>
@@ -1673,25 +1701,34 @@ const renderStock = async (container) => {
   container.querySelectorAll('.quick-stock-btn').forEach(btn => {
     btn.onclick = () => { document.getElementById('stockEmpSelect').value = btn.dataset.id; renderInner(btn.dataset.id); };
   });
-  if (isStaff() && document.getElementById('stockEmpSelect')) {
+  if (isAdmin() && document.getElementById('stockEmpSelect')) {
     document.getElementById('stockEmpSelect').onchange = (e) => renderInner(e.target.value);
   }
   await renderInner(selectedEmpId);
 };
 
 // ==========================================
-// 8. VENTAS Y CORTES (+ WHATSAPP / COPIAR)
+// 8. VENTAS Y CORTES (KEVIN SOLO VE REGISTRAR VENTA)
 // ==========================================
 const renderVentas = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('id, nombre_marca').eq('estado', 'activo').order('nombre_marca');
   const empMap = Object.fromEntries((emps || []).map(e => [e.id, e.nombre_marca]));
   const filterEmpId = isStaff() ? null : state.user.id;
-  let sq = supabase.from('ventas_showroom').select('*').order('creado_el', { ascending: false });
-  if (filterEmpId) sq = sq.eq('emprendedor_id', filterEmpId);
-  const { data: sales } = await sq;
-  let cq = supabase.from('cortes_showroom').select('*').order('creado_el', { ascending: false });
-  if (filterEmpId) cq = cq.eq('emprendedor_id', filterEmpId);
-  const { data: cortes } = await cq;
+  const isEmpleado = state.role === 'empleado';
+
+  let sales = [];
+  let cortes = [];
+  if (!isEmpleado) {
+    let sq = supabase.from('ventas_showroom').select('*').order('creado_el', { ascending: false });
+    if (filterEmpId) sq = sq.eq('emprendedor_id', filterEmpId);
+    const { data: sData } = await sq;
+    sales = sData || [];
+
+    let cq = supabase.from('cortes_showroom').select('*').order('creado_el', { ascending: false });
+    if (filterEmpId) cq = cq.eq('emprendedor_id', filterEmpId);
+    const { data: cData } = await cq;
+    cortes = cData || [];
+  }
   const todayISO = new Date().toISOString().slice(0, 10);
 
   container.innerHTML = `
@@ -1707,45 +1744,47 @@ const renderVentas = async (container) => {
         </form>
       </section>` : ''}
 
-    <section class="card-panel">
-      <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;"><h3 style="margin:0;">Tickets de Ventas</h3><button id="expVentasBtn" class="btn btn-secondary">Descargar Excel</button></div>
-      <div style="margin-top:10px;">
-        ${(sales || []).map(v => {
-          const marca = empMap[v.emprendedor_id] || 'Marca';
-          const resumen = `Haruss Cake - Ticket\nMarca: ${marca}\nProducto: ${v.producto_nombre} (x${v.cantidad})\nPago: ${String(v.metodo_pago).toUpperCase()}\nTotal: ${fmtMoney(v.total_cobrado)}\nFecha: ${fmtDate(v.creado_el)}`;
+    ${!isEmpleado ? `
+      <section class="card-panel">
+        <div style="display:flex; justify-content:space-between; flex-wrap:wrap; gap:8px; align-items:center;"><h3 style="margin:0;">Tickets de Ventas</h3><button id="expVentasBtn" class="btn btn-secondary">Descargar Excel</button></div>
+        <div style="margin-top:10px;">
+          ${sales.map(v => {
+            const marca = empMap[v.emprendedor_id] || 'Marca';
+            const resumen = `Haruss Cake - Ticket\nMarca: ${marca}\nProducto: ${v.producto_nombre} (x${v.cantidad})\nPago: ${String(v.metodo_pago).toUpperCase()}\nTotal: ${fmtMoney(v.total_cobrado)}\nFecha: ${fmtDate(v.creado_el)}`;
+            return `
+              <div class="receipt-row" style="flex-wrap:wrap; gap:8px;">
+                <div><strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${String(v.metodo_pago).toUpperCase()} — <strong>${fmtMoney(v.total_cobrado)}</strong><br><small style="color:var(--text-muted);">${marca} · ${fmtDate(v.creado_el)}</small></div>
+                <div style="display:flex; gap:6px; flex-wrap:wrap;">
+                  <button class="btn btn-secondary wa-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">WhatsApp</button>
+                  ${isAdmin() ? `<button class="btn del-venta-btn" data-id="${v.id}" data-prod-id="${v.producto_id || ''}" data-prod-nombre="${String(v.producto_nombre).replace(/"/g, '&quot;')}" data-qty="${v.cantidad}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
+                </div>
+              </div>
+            `;
+          }).join('') || '<p style="color:var(--text-muted);">Sin ventas.</p>'}
+        </div>
+      </section>
+
+      <section class="card-panel">
+        <h3 style="margin-top:0;">Cortes</h3>
+        ${isAdmin() ? `<form id="corteNewForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin-bottom:12px;"><select id="corteEmp" class="form-input" required>${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}</select><input type="number" step="0.01" id="corteMonto" class="form-input" placeholder="Monto ($)" required /><input type="date" id="corteFecha" class="form-input" value="${todayISO}" required /><input type="text" id="corteNotas" class="form-input" placeholder="Notas" /><button type="submit" class="btn">Marcar Corte</button></form>` : ''}
+        ${cortes.map(c => {
+          const isPend = c.estado === 'pendiente_emprendedor';
+          const marca = empMap[c.emprendedor_id] || 'Marca';
+          const resumen = `Haruss Cake - Corte\nMarca: ${marca}\nMonto: ${fmtMoney(c.monto_total)}\nFecha: ${fmtOnlyDate(c.fecha_corte || c.creado_el)}\nEstado: ${isPend ? 'PENDIENTE' : 'APROBADO'}${c.notas ? `\nNotas: ${c.notas}` : ''}`;
           return `
-            <div class="receipt-row" style="flex-wrap:wrap; gap:8px;">
-              <div><strong>${v.producto_nombre}</strong> (x${v.cantidad}) · ${String(v.metodo_pago).toUpperCase()} — <strong>${fmtMoney(v.total_cobrado)}</strong><br><small style="color:var(--text-muted);">${marca} · ${fmtDate(v.creado_el)}</small></div>
+            <div class="receipt-row" style="border-left-color:${isPend ? '#f6ad55' : '#2f855a'}; flex-wrap:wrap; gap:8px;">
+              <div><strong>${marca}</strong> · ${fmtMoney(c.monto_total)}<br><small style="color:var(--text-muted);">Fecha corte: ${fmtOnlyDate(c.fecha_corte || c.creado_el)} · ${isPend ? 'PENDIENTE' : 'APROBADO'}</small></div>
               <div style="display:flex; gap:6px; flex-wrap:wrap;">
                 <button class="btn btn-secondary wa-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">WhatsApp</button>
-                ${isAdmin() ? `<button class="btn del-venta-btn" data-id="${v.id}" data-prod-id="${v.producto_id || ''}" data-prod-nombre="${String(v.producto_nombre).replace(/"/g, '&quot;')}" data-qty="${v.cantidad}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
+                <button class="btn btn-secondary copy-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">Copiar</button>
+                ${state.role === 'emprendedor' && isPend ? `<button class="btn app-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}">Confirmar</button>` : ''}
+                ${isAdmin() && isPend ? `<button class="btn del-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
               </div>
             </div>
           `;
-        }).join('') || '<p style="color:var(--text-muted);">Sin ventas.</p>'}
-      </div>
-    </section>
-
-    <section class="card-panel">
-      <h3 style="margin-top:0;">Cortes</h3>
-      ${isAdmin() ? `<form id="corteNewForm" style="display:grid; grid-template-columns:repeat(auto-fit,minmax(140px,1fr)); gap:8px; margin-bottom:12px;"><select id="corteEmp" class="form-input" required>${(emps || []).map(e => `<option value="${e.id}">${e.nombre_marca}</option>`).join('')}</select><input type="number" step="0.01" id="corteMonto" class="form-input" placeholder="Monto ($)" required /><input type="date" id="corteFecha" class="form-input" value="${todayISO}" required /><input type="text" id="corteNotas" class="form-input" placeholder="Notas" /><button type="submit" class="btn">Marcar Corte</button></form>` : ''}
-      ${(cortes || []).map(c => {
-        const isPend = c.estado === 'pendiente_emprendedor';
-        const marca = empMap[c.emprendedor_id] || 'Marca';
-        const resumen = `Haruss Cake - Corte\nMarca: ${marca}\nMonto: ${fmtMoney(c.monto_total)}\nFecha: ${fmtOnlyDate(c.fecha_corte || c.creado_el)}\nEstado: ${isPend ? 'PENDIENTE' : 'APROBADO'}${c.notas ? `\nNotas: ${c.notas}` : ''}`;
-        return `
-          <div class="receipt-row" style="border-left-color:${isPend ? '#f6ad55' : '#2f855a'}; flex-wrap:wrap; gap:8px;">
-            <div><strong>${marca}</strong> · ${fmtMoney(c.monto_total)}<br><small style="color:var(--text-muted);">Fecha corte: ${fmtOnlyDate(c.fecha_corte || c.creado_el)} · ${isPend ? 'PENDIENTE' : 'APROBADO'}</small></div>
-            <div style="display:flex; gap:6px; flex-wrap:wrap;">
-              <button class="btn btn-secondary wa-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">WhatsApp</button>
-              <button class="btn btn-secondary copy-btn" data-text="${encodeURIComponent(resumen)}" style="padding:4px 8px; font-size:11px;">Copiar</button>
-              ${state.role === 'emprendedor' && isPend ? `<button class="btn app-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}">Confirmar</button>` : ''}
-              ${isAdmin() && isPend ? `<button class="btn del-corte-btn" data-id="${c.id}" data-marca="${marca}" data-monto="${fmtMoney(c.monto_total)}" style="background:#e53e3e; padding:4px 10px; font-size:11px;">Eliminar</button>` : ''}
-            </div>
-          </div>
-        `;
-      }).join('') || '<p style="color:var(--text-muted);">Sin cortes.</p>'}
-    </section>
+        }).join('') || '<p style="color:var(--text-muted);">Sin cortes.</p>'}
+      </section>
+    ` : ''}
   `;
 
   container.querySelectorAll('.wa-btn').forEach(b => { b.onclick = () => shareWhatsApp(decodeURIComponent(b.dataset.text)); });
@@ -1774,9 +1813,11 @@ const renderVentas = async (container) => {
       const subtotal = prod.precio * qty;
       const pct = metSel.value === 'tarjeta' ? parseFloat(comInp.value || 0) : 0;
       const com = subtotal * (pct / 100);
-      await supabase.from('ventas_showroom').insert({ emprendedor_id: emp.id, producto_id: prod.id, producto_nombre: prod.nombre, cantidad: qty, precio_unitario: prod.precio, subtotal, metodo_pago: metSel.value, comision_tarjeta_pct: pct, comision_tarjeta_monto: com, total_cobrado: subtotal + com, registrado_por: state.profile.nombre });
+      const { error } = await supabase.from('ventas_showroom').insert({ emprendedor_id: emp.id, producto_id: prod.id, producto_nombre: prod.nombre, cantidad: qty, precio_unitario: prod.precio, subtotal, metodo_pago: metSel.value, comision_tarjeta_pct: pct, comision_tarjeta_monto: com, total_cobrado: subtotal + com, registrado_por: state.profile.nombre });
+      if (error) return alert('Error al registrar venta: ' + error.message);
       await supabase.from('productos_showroom').update({ stock: prod.stock - qty }).eq('id', prod.id);
       await logAudit('Venta registrada', `${emp.nombre_marca}: ${prod.nombre} x${qty} (${fmtMoney(subtotal + com)})`);
+      showToast('Venta registrada', `${prod.nombre} (x${qty}) por ${fmtMoney(subtotal + com)}`);
       renderVentas(container);
     };
   }
@@ -1817,11 +1858,109 @@ const renderVentas = async (container) => {
       renderShell();
     };
   });
-  document.getElementById('expVentasBtn').onclick = () => exportToExcel(sales || [], 'Ventas_Haruss.xlsx');
+  const expV = document.getElementById('expVentasBtn');
+  if (expV) expV.onclick = () => exportToExcel(sales || [], 'Ventas_Haruss.xlsx');
 };
 
 // ==========================================
-// 9. PERFIL: CONTRASEÑA, ENCARGADOS, TARJETA QR
+// 9. APARTADO: MI RENTA Y CONTRATO (EMPRENDEDOR)
+// ==========================================
+const renderRentaEmprendedor = async (container) => {
+  const [{ data: meFresh }, { data: rentReqs }] = await Promise.all([
+    supabase.from('emprendedores').select('*').eq('id', state.user.id).single(),
+    supabase.from('solicitudes_renta').select('*').eq('emprendedor_id', state.user.id).order('creado_el', { ascending: false })
+  ]);
+
+  const me = meFresh || state.profile;
+  const delay = calcRentDelayDays(me.dia_pago_renta, me.renta_pagada_mes);
+  const pendientes = (rentReqs || []).filter(r => r.estado === 'pendiente_emprendedor');
+  const historial = (rentReqs || []).filter(r => r.estado !== 'pendiente_emprendedor');
+
+  container.innerHTML = `
+    <section class="card-panel">
+      <h3 style="margin-top:0;">Mi Renta y Contrato</h3>
+      <div class="vitrina-grid" style="margin-bottom:14px;">
+        <div class="vitrina-card">
+          <div class="vitrina-label">Renta Mensual</div>
+          <div class="vitrina-value">${fmtMoney(me.monto_renta)}</div>
+        </div>
+        <div class="vitrina-card">
+          <div class="vitrina-label">Día de pago</div>
+          <div class="vitrina-value">Día ${me.dia_pago_renta || '-'}</div>
+        </div>
+        <div class="vitrina-card">
+          <div class="vitrina-label">Estado del mes</div>
+          <div class="vitrina-value" style="font-size:18px; color:${me.renta_pagada_mes ? '#2f855a' : (delay > 0 ? '#e53e3e' : 'var(--accent)')};">
+            ${me.renta_pagada_mes ? 'PAGADA' : (delay > 0 ? `Retraso (${delay}d)` : 'Al corriente')}
+          </div>
+        </div>
+      </div>
+
+      <div style="background:var(--bg-soft); border:1px solid var(--border-color); border-radius:10px; padding:12px;">
+        <h4 style="margin:0 0 6px;">Mi Contrato</h4>
+        ${me.contrato_url
+          ? `<p style="font-size:13px; margin:0 0 8px;">Tu contrato firmado está disponible para consulta.</p>
+             <a href="${me.contrato_url}" target="_blank" rel="noopener noreferrer" class="btn" style="display:inline-block; text-decoration:none;">Ver / Descargar Contrato</a>`
+          : `<div style="background:#fff5f5; border:1px solid #feb2b2; border-radius:8px; padding:10px; color:#9b2c2c; font-size:13px;">
+               <strong>⚠️ Falta contrato firmado (físico o digital)</strong><br>
+               Aún no se ha subido tu contrato. Por favor acércate con Betty para entregarlo o solicitar que lo cargue a la plataforma.
+             </div>`
+        }
+      </div>
+    </section>
+
+    <section class="card-panel">
+      <h4 style="margin-top:0;">Solicitudes de cambio de renta pendientes (${pendientes.length})</h4>
+      ${pendientes.length === 0 ? '<p style="color:var(--text-muted); font-size:13px;">No tienes solicitudes pendientes.</p>' : pendientes.map(r => `
+        <div class="receipt-row" style="border-left-color:#f6ad55; flex-wrap:wrap; gap:8px;">
+          <div>
+            <strong>${fmtMoney(r.monto_anterior)} → ${fmtMoney(r.monto_nuevo)}</strong><br>
+            <small style="color:var(--text-muted);">${r.motivo ? `Motivo: ${r.motivo} · ` : ''}Solicitado por: ${r.solicitado_por || 'Betty'}</small>
+            ${r.contrato_url ? `<br><a href="${r.contrato_url}" target="_blank" style="font-size:12px; color:var(--accent); font-weight:700;">Ver nuevo contrato adjunto</a>` : ''}
+          </div>
+          <div style="display:flex; gap:6px;">
+            <button class="btn app-rent-btn" data-id="${r.id}" data-monto="${r.monto_nuevo}" data-url="${r.contrato_url || ''}">Aprobar Cambio</button>
+            <button class="btn btn-secondary rej-rent-btn" data-id="${r.id}">Rechazar</button>
+          </div>
+        </div>
+      `).join('')}
+    </section>
+
+    <section class="card-panel">
+      <h4 style="margin-top:0;">Historial de cambios de renta</h4>
+      ${historial.length === 0 ? '<p style="color:var(--text-muted); font-size:13px;">Sin historial de cambios.</p>' : historial.map(r => `
+        <div class="receipt-row" style="border-left-color:${r.estado === 'aprobado' ? '#2f855a' : '#cbd5e0'};">
+          <div>
+            <strong>${fmtMoney(r.monto_anterior)} → ${fmtMoney(r.monto_nuevo)}</strong> · <strong>${String(r.estado).toUpperCase()}</strong><br>
+            <small style="color:var(--text-muted);">${fmtDate(r.resuelto_el || r.creado_el)}</small>
+          </div>
+        </div>
+      `).join('')}
+    </section>
+  `;
+
+  container.querySelectorAll('.app-rent-btn').forEach(btn => {
+    btn.onclick = async () => {
+      await supabase.from('solicitudes_renta').update({ estado: 'aprobado', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+      const upd = { monto_renta: parseFloat(btn.dataset.monto) };
+      if (btn.dataset.url) upd.contrato_url = btn.dataset.url;
+      await supabase.from('emprendedores').update(upd).eq('id', state.user.id);
+      await logAudit('Renta aprobada', `Aprobó nueva renta de ${fmtMoney(btn.dataset.monto)}`);
+      alert('Cambio de renta aprobado.');
+      await renderShell();
+    };
+  });
+  container.querySelectorAll('.rej-rent-btn').forEach(btn => {
+    btn.onclick = async () => {
+      await supabase.from('solicitudes_renta').update({ estado: 'rechazado', resuelto_el: new Date().toISOString() }).eq('id', btn.dataset.id);
+      await logAudit('Renta rechazada', 'Rechazó solicitud de cambio de renta');
+      await renderShell();
+    };
+  });
+};
+
+// ==========================================
+// 10. PERFIL: CONTRASEÑA, ENCARGADOS, TARJETA QR
 // ==========================================
 const renderPerfil = async (container) => {
   const nombre = state.role === 'emprendedor' ? state.profile.nombre_marca : state.profile.nombre;
@@ -1917,7 +2056,7 @@ const renderPerfil = async (container) => {
 };
 
 // ==========================================
-// 10. ADMIN: EMPRENDEDORES, RENTAS Y CONTRATOS
+// 11. ADMIN: EMPRENDEDORES, RENTAS Y CONTRATOS
 // ==========================================
 const renderRegistros = async (container) => {
   const { data: emps } = await supabase.from('emprendedores').select('*').order('creado_el', { ascending: false });
@@ -2061,7 +2200,7 @@ const renderRegistros = async (container) => {
 };
 
 // ==========================================
-// 11. BITÁCORA DE AUDITORÍA (BETTY / ADMIN)
+// 12. BITÁCORA DE AUDITORÍA (BETTY / ADMIN)
 // ==========================================
 const renderAuditoria = async (container) => {
   const { data: logs, error } = await supabase
@@ -2094,7 +2233,7 @@ const renderAuditoria = async (container) => {
 };
 
 // ==========================================
-// 12. CONTRASEÑAS Y PRIVACIDAD (SOLO BETTY)
+// 13. CONTRASEÑAS Y PRIVACIDAD (SOLO BETTY)
 // ==========================================
 const renderPrivacidad = async (container) => {
   const { data: reqs, error } = await supabase.from('solicitudes_password').select('*').order('creado_el', { ascending: false });
@@ -2127,7 +2266,7 @@ const renderPrivacidad = async (container) => {
 };
 
 // ==========================================
-// 13. ARRANQUE
+// 14. ARRANQUE
 // ==========================================
 const initApp = async () => {
   const { data: { session } } = await supabase.auth.getSession();
